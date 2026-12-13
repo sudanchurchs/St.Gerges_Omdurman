@@ -1,0 +1,200 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {
+  buildMonthGrid,
+  buildOpenYearRange,
+  formatArabicDateFull,
+  formatArabicDateShort,
+  normalizeArabic,
+} from './arabic';
+import { formatPhoneForContacts, buildWhatsAppUrl } from './phone';
+import {
+  computeBirthdays,
+  computeRegularityStatus,
+  convertAbsenceDurationToDays,
+  getAbsentMembers,
+  mergeWithTombstones,
+} from './attendanceLogic';
+import { sanitizeSpreadsheetCell, validateAppsScriptUrl } from './security';
+import {
+  extractRosterAndAttendanceFromMatrix,
+  isAttendanceMarkCell,
+  parseAttendanceDateHeader,
+} from './excel';
+import { createInitialDatabase } from '../data/initialFamilies';
+import type { AttendanceLog, Member, Tombstone } from '../types';
+
+test('normalizeArabic handles hamza, ta marbuta, alef maksura, and diacritics', () => {
+  assert.equal(normalizeArabic('أَبانُوب إِبْراهِيم'), normalizeArabic('ابانوب ابراهيم'));
+  assert.equal(normalizeArabic('المسالمة'), normalizeArabic('المسالمه'));
+  assert.equal(normalizeArabic('موسى'), normalizeArabic('موسي'));
+});
+
+test('Arabic date formatting has no numeric parentheticals and supports open-ended years', () => {
+  const full = formatArabicDateFull('2026-11-20');
+  assert.equal(full, 'الجمعة، 20 نوفمبر 2026');
+  assert.equal(full.includes('('), false);
+  assert.equal(formatArabicDateShort('2099-05-04'), '4 مايو 2099');
+
+  const years = buildOpenYearRange(2045, 2026);
+  assert.ok(years.includes(2145));
+  const futureGrid = buildMonthGrid(2150, 0);
+  assert.equal(futureGrid.length, 42);
+});
+
+test('phone formatting supports Sudanese (+249) and Egyptian (+20) numbers accurately', () => {
+  const sd10 = formatPhoneForContacts('0919866198');
+  assert.equal(sd10.e164, '+249919866198');
+  assert.equal(sd10.country, 'SD');
+
+  const sdSudani = formatPhoneForContacts('0122000650');
+  assert.equal(sdSudani.e164, '+249122000650');
+
+  const sd9 = formatPhoneForContacts('916900676');
+  assert.equal(sd9.e164, '+249916900676');
+
+  const eg11 = formatPhoneForContacts('01012345678');
+  assert.equal(eg11.e164, '+201012345678');
+  assert.equal(eg11.country, 'EG');
+
+  const sdByNote = formatPhoneForContacts('0101234567', 'رقم سوداني');
+  assert.equal(sdByNote.country, 'SD');
+
+  const wa = buildWhatsAppUrl('0919866198', '', 'سلام');
+  assert.ok(wa?.startsWith('https://wa.me/249919866198?text='));
+});
+
+test('spiritual regularity computes strictly relative to activeDate and ignores future logs', () => {
+  const logs: AttendanceLog[] = [
+    { id: 'l1', familyId: 'prep', memberId: 'm1', date: '2026-11-01', type: 'prayer', timestamp: '2026-11-01T10:00:00Z' },
+    { id: 'l2', familyId: 'prep', memberId: 'm1', date: '2026-11-25', type: 'prayer', timestamp: '2026-11-25T10:00:00Z' },
+  ];
+
+  // Within 0..7 days -> regular
+  assert.equal(computeRegularityStatus(logs, 'm1', 'prayer', '2026-11-08').status, 'regular');
+  // 8..13 days -> intermittent
+  assert.equal(computeRegularityStatus(logs, 'm1', 'prayer', '2026-11-12').status, 'intermittent');
+  // >= 14 days -> irregular (must ignore 2026-11-25 log in the future!)
+  assert.equal(computeRegularityStatus(logs, 'm1', 'prayer', '2026-11-16').status, 'irregular');
+  // Once activeDate reaches 2026-11-26 -> regular again
+  assert.equal(computeRegularityStatus(logs, 'm1', 'prayer', '2026-11-26').status, 'regular');
+});
+
+test('visitation auto-exits when attendance is recorded while preserving visitationNote', () => {
+  const member: Member = {
+    id: 'm1',
+    familyId: 'prep',
+    name: 'أبانوب',
+    phone: '0919866198',
+    address: 'الثورة',
+    birthday: '',
+    notes: '',
+    visitationNote: 'مريض ويحتاج صلاة',
+    visitedAt: '2026-11-10',
+    createdAt: '2026-01-01T00:00:00Z',
+    updatedAt: '2026-11-10T00:00:00Z',
+  };
+
+  // Absent 20 days -> appears as visited
+  const logsBefore: AttendanceLog[] = [
+    { id: 'a1', familyId: 'prep', memberId: 'm1', date: '2026-10-25', type: 'attendance', timestamp: '2026-10-25T10:00:00Z' },
+  ];
+  const absentBefore = getAbsentMembers([member], logsBefore, '2026-11-14', { mode: 'threshold', minDays: 14 });
+  assert.equal(absentBefore.length, 1);
+  assert.equal(absentBefore[0].isVisitedInCycle, true);
+  assert.equal(absentBefore[0].member.visitationNote, 'مريض ويحتاج صلاة');
+
+  // Member attends on 2026-11-15 -> auto-exits absent list
+  const logsAfterReturn: AttendanceLog[] = [
+    ...logsBefore,
+    { id: 'a2', familyId: 'prep', memberId: 'm1', date: '2026-11-15', type: 'attendance', timestamp: '2026-11-15T10:00:00Z' },
+  ];
+  const absentAfterReturn = getAbsentMembers([member], logsAfterReturn, '2026-11-15', { mode: 'threshold', minDays: 14 });
+  assert.equal(absentAfterReturn.length, 0);
+
+  // If member later misses 20 days again (2026-12-05), reappears with visited=false AND visitationNote preserved!
+  const absentAgain = getAbsentMembers([member], logsAfterReturn, '2026-12-05', { mode: 'threshold', minDays: 14 });
+  assert.equal(absentAgain.length, 1);
+  assert.equal(absentAgain[0].isVisitedInCycle, false);
+  assert.equal(absentAgain[0].member.visitationNote, 'مريض ويحتاج صلاة');
+
+  assert.equal(convertAbsenceDurationToDays(3, 'weeks'), 21);
+  assert.equal(convertAbsenceDurationToDays(2, 'months'), 60);
+});
+
+test('birthdays parse DD/MM/YYYY from highschool roster accurately', () => {
+  const db = createInitialDatabase();
+  assert.equal(db.families.length, 10);
+  assert.equal(db.members.length, 218);
+
+  const highschoolMembers = db.members.filter((m) => m.familyId === 'highschool');
+  assert.equal(highschoolMembers.length, 35);
+
+  const birthdays = computeBirthdays(highschoolMembers, '2026-11-02');
+  const todayBdays = birthdays.filter((b) => b.daysUntil === 0);
+  assert.equal(todayBdays.length, 1);
+  assert.equal(todayBdays[0].member.name, 'اثناسيوس');
+  assert.equal(todayBdays[0].turningAge, 15);
+});
+
+test('security validators block invalid Apps Script URLs, CSV formulas, and resurrecting tombstones', () => {
+  assert.equal(validateAppsScriptUrl('http://script.google.com/macros/s/abc/exec').valid, false);
+  assert.equal(validateAppsScriptUrl('https://evil.example.com/macros/s/abc/exec').valid, false);
+  assert.equal(validateAppsScriptUrl('https://script.google.com/macros/s/AKfycbx123/exec').valid, true);
+
+  assert.equal(sanitizeSpreadsheetCell('=CMD()'), "'=CMD()");
+  assert.equal(sanitizeSpreadsheetCell('+249919866198'), '\u200E+249919866198');
+
+  const tombstones: Tombstone[] = [
+    { id: 'm_del', kind: 'member', familyId: 'prep', deletedAt: '2026-11-10T00:00:00Z' },
+  ];
+  const merged = mergeWithTombstones(
+    [{ id: 'm_keep', updatedAt: '2026-11-10T00:00:00Z' }],
+    [
+      { id: 'm_keep', updatedAt: '2026-11-09T00:00:00Z' },
+      { id: 'm_del', updatedAt: '2026-11-08T00:00:00Z' },
+    ],
+    tombstones,
+    'member'
+  );
+  assert.equal(merged.length, 1);
+  assert.equal(merged[0].id, 'm_keep');
+});
+
+test('Excel/HTML matrix importer detects date columns and "+" attendance marks across multiple days', () => {
+  assert.equal(parseAttendanceDateHeader('15/11/2026'), '2026-11-15');
+  assert.equal(parseAttendanceDateHeader('2026-11-22'), '2026-11-22');
+  assert.equal(parseAttendanceDateHeader('5/12', 2026), '2026-12-05');
+  assert.equal(parseAttendanceDateHeader(45976), '2025-11-15');
+  assert.equal(parseAttendanceDateHeader('رقم الموبايل'), null);
+
+  assert.equal(isAttendanceMarkCell('+'), true);
+  assert.equal(isAttendanceMarkCell(' + '), true);
+  assert.equal(isAttendanceMarkCell('✓'), true);
+  assert.equal(isAttendanceMarkCell('-'), false);
+  assert.equal(isAttendanceMarkCell(''), false);
+
+  const matrix = [
+    ['بسم الثالوث القدوس — أسرة اجتماع الشباب'],
+    ['#', 'اسم المخدوم', 'رقم الموبايل', 'العنوان', '15/11/2026', '22/11/2026', '29/11/2026'],
+    [1, 'مينا عادل', '0912345678', 'المسالمة', '+', '', '+'],
+    [2, 'كيرلس سامي', '0922334455', 'الثورة', '', '+', '+'],
+    [3, '', '', '', '', '', ''],
+  ];
+
+  const imported = extractRosterAndAttendanceFromMatrix(matrix, 'youth_men', [], 2026);
+  assert.equal(imported.members.length, 2);
+  assert.equal(imported.importedDatesCount, 3);
+  assert.equal(imported.importedMarksCount, 4);
+  assert.equal(imported.skipped, 1);
+
+  const mina = imported.members[0];
+  const minaDates = imported.logs.filter((l) => l.memberId === mina.id).map((l) => l.date);
+  assert.deepEqual(minaDates, ['2026-11-15', '2026-11-29']);
+
+  // Re-importing with existing members matches existing without duplicating member rows
+  const reimported = extractRosterAndAttendanceFromMatrix(matrix, 'youth_men', imported.members, 2026);
+  assert.equal(reimported.members.length, 0);
+  assert.equal(reimported.matchedExistingCount, 2);
+  assert.equal(reimported.importedMarksCount, 4);
+});

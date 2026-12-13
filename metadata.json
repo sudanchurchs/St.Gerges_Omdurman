@@ -1,0 +1,6 @@
+{
+  "name": "أسر كنيسة الشهيد العظيم مارجرجس بأمدرمان - السودان",
+  "description": "نظام متكامل لإدارة الحضور والمتابعة الروحية والافتقاد وأعياد الميلاد لأسر كنيسة الشهيد العظيم مارجرجس بأمدرمان - السودان.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
