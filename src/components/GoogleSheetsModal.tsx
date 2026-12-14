@@ -163,13 +163,16 @@ export const GoogleSheetsModal: React.FC<Props> = ({
 
           {/* Setup Steps */}
           <div className="rounded-2xl bg-amber-50/70 border border-amber-200/80 p-4 space-y-2 text-xs text-stone-800">
-            <h3 className="font-extrabold text-amber-950">خطوات ربط جدول Google Sheets (تستغرق دقيقتين فقط):</h3>
+            <h3 className="font-extrabold text-amber-950">خطوات ربط أو تحديث جدول Google Sheets (الإصدار 2.0):</h3>
             <ol className="list-decimal list-inside space-y-1 leading-relaxed">
-              <li>افتح جدول Google Sheets جديد في حسابك على Google Drive.</li>
-              <li>من القائمة العلوية اختر: <strong>الإضافات (Extensions) ← Apps Script</strong>.</li>
-              <li>امسح الكود الموجود بالكامل، ثم انسخ الكود الكامل أدناه والصقه واضغط حفظ.</li>
-              <li>اضغط <strong>نشر (Deploy) ← نشر جديد (New deployment)</strong> ثم اختر <strong>تطبيق ويب (Web app)</strong>.</li>
-              <li>اختر: التنفيذ بصفتي <strong>أنا (Me)</strong>، وصلاحية الوصول <strong>أي شخص (Anyone)</strong>، ثم انسخ الرابط وضعه في الخانة أعلاه.</li>
+              <li>افتح جدول Google Sheets الخاص بك ← <strong>الإضافات (Extensions) ← Apps Script</strong>.</li>
+              <li>امسح الكود القديم بالكامل، ثم انسخ الكود الكامل أدناه والصقه واضغط حفظ (Ctrl+S).</li>
+              <li>
+                <strong>إذا كان لديك رابط منشور مسبقاً:</strong> اضغط <strong>نشر (Deploy) ← إدارة عمليات النشر (Manage deployments) ← تعديل (القلم) ← إصدار جديد (New version) ← نشر</strong> (سيبقى نفس الرابط شغالاً تلقائياً).
+              </li>
+              <li>
+                <strong>إذا كان أول مرة:</strong> اضغط <strong>نشر (Deploy) ← نشر جديد (New deployment) ← تطبيق ويب (Web app)</strong>، التنفيذ بصفتي <strong>أنا (Me)</strong>، الصلاحية <strong>أي شخص (Anyone)</strong>، ثم انسخ الرابط وضعه أعلاه.
+              </li>
             </ol>
           </div>
 
@@ -177,7 +180,7 @@ export const GoogleSheetsModal: React.FC<Props> = ({
           <div className="space-y-2">
             <div className="flex items-center justify-between gap-2">
               <h3 className="text-xs font-extrabold text-stone-800">
-                كود Google Apps Script الكامل (Code.gs)
+                كود Google Apps Script الكامل (Code.gs — الإصدار 2.0)
               </h3>
               <button
                 type="button"

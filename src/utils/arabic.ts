@@ -38,6 +38,11 @@ const EASTERN_TO_WESTERN: Record<string, string> = {
   '٩': '9',
 };
 
+export function toWesternDigits(input: string): string {
+  if (!input) return '';
+  return input.replace(/[٠-٩]/g, (d) => EASTERN_TO_WESTERN[d] ?? d);
+}
+
 /**
  * Normalizes Arabic text for smart search:
  * - Strips diacritics (tashkeel) and tatweel

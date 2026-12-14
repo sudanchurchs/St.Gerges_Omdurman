@@ -407,9 +407,7 @@ export function exportFamilyRosterExcel(
     if (family.hasAddress) {
       row['العنوان'] = sanitizeSpreadsheetCell(member.address);
     }
-    if (family.hasBirthday) {
-      row['تاريخ الميلاد'] = sanitizeSpreadsheetCell(member.birthday);
-    }
+    row['تاريخ الميلاد'] = sanitizeSpreadsheetCell(member.birthday);
     row['ملاحظات'] = sanitizeSpreadsheetCell(member.notes);
     row[`حضور (${formatArabicDateShort(activeDate)})`] = hasLogOnDate(logs, member.id, 'attendance', activeDate)
       ? 'حاضر'

@@ -42,7 +42,6 @@ export const FamilyCustomizeModal: React.FC<Props> = ({
   const [theme, setTheme] = useState<FamilyThemeKey>('indigo');
   const [hasSpiritualMeans, setHasSpiritualMeans] = useState(true);
   const [hasAddress, setHasAddress] = useState(true);
-  const [hasBirthday, setHasBirthday] = useState(false);
 
   const [bgTolerance, setBgTolerance] = useState(30);
   const [processingBg, setProcessingBg] = useState(false);
@@ -62,7 +61,6 @@ export const FamilyCustomizeModal: React.FC<Props> = ({
       setTheme(family.theme);
       setHasSpiritualMeans(family.hasSpiritualMeans);
       setHasAddress(family.hasAddress);
-      setHasBirthday(family.hasBirthday);
     } else {
       setName('');
       setStageLabel('');
@@ -74,7 +72,6 @@ export const FamilyCustomizeModal: React.FC<Props> = ({
       setTheme('indigo');
       setHasSpiritualMeans(false);
       setHasAddress(true);
-      setHasBirthday(false);
     }
     setError('');
   }, [open, family]);
@@ -135,7 +132,7 @@ export const FamilyCustomizeModal: React.FC<Props> = ({
       theme,
       hasSpiritualMeans,
       hasAddress,
-      hasBirthday,
+      hasBirthday: true,
       order: family?.order ?? 99,
     };
     onSave(result, isNew);
@@ -269,36 +266,31 @@ export const FamilyCustomizeModal: React.FC<Props> = ({
           </div>
 
           {/* Column Settings */}
-          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 p-4 rounded-2xl bg-stone-50 border border-stone-200/80">
-            <label className="flex items-center gap-2.5 cursor-pointer text-xs font-bold text-stone-800">
-              <input
-                type="checkbox"
-                checked={hasSpiritualMeans}
-                onChange={(e) => setHasSpiritualMeans(e.target.checked)}
-                className="w-4 h-4 rounded accent-amber-700"
-              />
-              <span>تفعيل الوسائط الروحية (4)</span>
-            </label>
+          <div className="p-4 rounded-2xl bg-stone-50 border border-stone-200/80 space-y-2.5">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <label className="flex items-center gap-2.5 cursor-pointer text-xs font-bold text-stone-800">
+                <input
+                  type="checkbox"
+                  checked={hasSpiritualMeans}
+                  onChange={(e) => setHasSpiritualMeans(e.target.checked)}
+                  className="w-4 h-4 rounded accent-amber-700"
+                />
+                <span>تفعيل الوسائط الروحية (4)</span>
+              </label>
 
-            <label className="flex items-center gap-2.5 cursor-pointer text-xs font-bold text-stone-800">
-              <input
-                type="checkbox"
-                checked={hasAddress}
-                onChange={(e) => setHasAddress(e.target.checked)}
-                className="w-4 h-4 rounded accent-amber-700"
-              />
-              <span>إظهار عمود العنوان</span>
-            </label>
-
-            <label className="flex items-center gap-2.5 cursor-pointer text-xs font-bold text-stone-800">
-              <input
-                type="checkbox"
-                checked={hasBirthday}
-                onChange={(e) => setHasBirthday(e.target.checked)}
-                className="w-4 h-4 rounded accent-amber-700"
-              />
-              <span>إظهار عمود تاريخ الميلاد</span>
-            </label>
+              <label className="flex items-center gap-2.5 cursor-pointer text-xs font-bold text-stone-800">
+                <input
+                  type="checkbox"
+                  checked={hasAddress}
+                  onChange={(e) => setHasAddress(e.target.checked)}
+                  className="w-4 h-4 rounded accent-amber-700"
+                />
+                <span>إظهار عمود العنوان</span>
+              </label>
+            </div>
+            <p className="text-[11px] font-semibold text-stone-500">
+              عمود تاريخ الميلاد مفعّل تلقائياً (بشكل اختياري) في جميع الأسر ومرتبط بتبويب أعياد الميلاد والتنبيهات.
+            </p>
           </div>
 
           {/* Patron Image Studio: Upload, Local Background Removal, Scale & Position */}

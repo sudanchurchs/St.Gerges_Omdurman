@@ -58,7 +58,7 @@ export const INITIAL_FAMILIES: FamilyConfig[] = [
     theme: 'sky',
     hasSpiritualMeans: true,
     hasAddress: true,
-    hasBirthday: false,
+    hasBirthday: true,
     order: 0,
   },
   {
@@ -72,7 +72,7 @@ export const INITIAL_FAMILIES: FamilyConfig[] = [
     theme: 'emerald',
     hasSpiritualMeans: true,
     hasAddress: true,
-    hasBirthday: false,
+    hasBirthday: true,
     order: 1,
   },
   {
@@ -86,7 +86,7 @@ export const INITIAL_FAMILIES: FamilyConfig[] = [
     theme: 'indigo',
     hasSpiritualMeans: true,
     hasAddress: true,
-    hasBirthday: false,
+    hasBirthday: true,
     order: 2,
   },
   {
@@ -100,7 +100,7 @@ export const INITIAL_FAMILIES: FamilyConfig[] = [
     theme: 'purple',
     hasSpiritualMeans: true,
     hasAddress: true,
-    hasBirthday: false,
+    hasBirthday: true,
     order: 3,
   },
   {
@@ -114,7 +114,7 @@ export const INITIAL_FAMILIES: FamilyConfig[] = [
     theme: 'crimson',
     hasSpiritualMeans: true,
     hasAddress: true,
-    hasBirthday: false,
+    hasBirthday: true,
     order: 4,
   },
   {
@@ -128,7 +128,7 @@ export const INITIAL_FAMILIES: FamilyConfig[] = [
     theme: 'forest',
     hasSpiritualMeans: true,
     hasAddress: true,
-    hasBirthday: false,
+    hasBirthday: true,
     order: 5,
   },
   {
@@ -156,7 +156,7 @@ export const INITIAL_FAMILIES: FamilyConfig[] = [
     theme: 'slate',
     hasSpiritualMeans: false,
     hasAddress: true,
-    hasBirthday: false,
+    hasBirthday: true,
     order: 7,
   },
   {
@@ -170,7 +170,7 @@ export const INITIAL_FAMILIES: FamilyConfig[] = [
     theme: 'rose',
     hasSpiritualMeans: false,
     hasAddress: true,
-    hasBirthday: false,
+    hasBirthday: true,
     order: 8,
   },
   {
@@ -184,7 +184,7 @@ export const INITIAL_FAMILIES: FamilyConfig[] = [
     theme: 'amber',
     hasSpiritualMeans: false,
     hasAddress: true,
-    hasBirthday: false,
+    hasBirthday: true,
     order: 9,
   },
 ];

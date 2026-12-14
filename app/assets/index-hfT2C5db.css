@@ -1004,6 +1004,10 @@
     min-width: 94px;
   }
 
+  .min-w-\[106px\] {
+    min-width: 106px;
+  }
+
   .min-w-\[108px\] {
     min-width: 108px;
   }
@@ -1014,6 +1018,10 @@
 
   .min-w-\[118px\] {
     min-width: 118px;
+  }
+
+  .min-w-\[122px\] {
+    min-width: 122px;
   }
 
   .min-w-\[164px\] {
@@ -3391,6 +3399,10 @@
   }
 
   @media (min-width: 40rem) {
+    .sm\:col-span-2 {
+      grid-column: span 2 / span 2;
+    }
+
     .sm\:hidden {
       display: none;
     }

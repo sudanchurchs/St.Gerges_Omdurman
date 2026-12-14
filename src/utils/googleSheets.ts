@@ -116,15 +116,26 @@ export async function pushCloudDatabase(
  * across all families, members, attendance/spiritual logs, and permanent tombstones.
  */
 export const GOOGLE_APPS_SCRIPT_CODE = `/**
- * قاعدة بيانات أسر كنيسة الشهيد العظيم مارجرجس بأمدرمان - السودان
+ * قاعدة بيانات أسر كنيسة الشهيد العظيم مارجرجس بأمدرمان - السودان (الإصدار 2.0)
  * Google Apps Script Web App — مزامنة حية ثنائية الاتجاه (Bidirectional Sync)
  *
- * خطوات التفعيل:
- * 1. افتح جدول Google Sheets جديد > الإضافات (Extensions) > Apps Script
- *    (أو إذا أنشأت سكربت مستقل من script.google.com يمكنك لصق معرف الجدول في SPREADSHEET_ID بالأسفل،
- *    أو تركه فارغاً ليقوم السكربت بإنشاء جدول بيانات تلقائياً وحفظه).
- * 2. امسح الكود القديم والصق هذا الكود بالكامل ثم اضغط حفظ (Ctrl+S).
- * 3. اختر الدالة setupDatabase من القائمة العلوية واضغط تشغيل (Run) مرة واحدة لمنح الصلاحيات وإنشاء الأوراق.
+ * الجديد في الإصدار 2.0:
+ * - دعم عمود تاريخ الميلاد (birthday) اختيارياً لجميع المخدومين في كل الأسر وربطه بتبويب أعياد الميلاد والتنبيهات.
+ * - حماية تلقائية لتنسيق النص الصريح (@) لأعمدة أرقام التليفونات وتواريخ الميلاد والتواريخ حتى لا يحوّلها Google Sheets تلقائياً أو يحذف الصفر من بداية الرقم.
+ * - قراءة آمنة لأي تاريخ محفوظ مسبقاً كـ Date داخل Google Sheets وتحويله تلقائياً إلى صيغة DD/MM/YYYY أو YYYY-MM-DD.
+ * - تحديث تلقائي لأعمدة الأوراق الحالية دون فقدان أي بيانات سابقة.
+ *
+ * خطوات التحديث (إذا كان لديك رابط منشور بالفعل وتريد الحفاظ على نفس الرابط):
+ * 1. افتح مشروع Apps Script الخاص بجدول البيانات.
+ * 2. امسح الكود القديم بالكامل والصق هذا الكود ثم اضغط حفظ (Ctrl+S).
+ * 3. اضغط: نشر (Deploy) > إدارة عمليات النشر (Manage deployments) > تعديل (أيقونة القلم).
+ * 4. اختر في الإصدار (Version): إصدار جديد (New version) ثم اضغط نشر (Deploy).
+ *    (سيبقى نفس رابط Web App القديم شغالاً تلقائياً دون الحاجة لتغييره في الموقع!).
+ *
+ * خطوات التفعيل لأول مرة:
+ * 1. افتح جدول Google Sheets > الإضافات (Extensions) > Apps Script.
+ * 2. الصق هذا الكود بالكامل واضغط حفظ (Ctrl+S).
+ * 3. اختر الدالة setupDatabase واضغط تشغيل (Run) مرة واحدة لمنح الصلاحيات وتجهيز الأوراق.
  * 4. اضغط: نشر (Deploy) > نشر جديد (New deployment) > تطبيق ويب (Web app).
  * 5. نفّذ بصفتي: أنا (Me) | من لديه صلاحية الوصول: أي شخص (Anyone).
  * 6. انسخ رابط Web App (ينتهي بـ /exec) وضعه في إعدادات التطبيق.
@@ -133,6 +144,7 @@ export const GOOGLE_APPS_SCRIPT_CODE = `/**
 // اختياري: إذا كنت تستخدم سكربت مستقل ضع هنا معرف جدول Google Sheets (من رابط الجدول بين /d/ و /edit)
 // اتركه فارغاً '' إذا فتحت السكربت من داخل Google Sheets أو أردت إنشاء جدول تلقائياً.
 const SPREADSHEET_ID = '';
+const DEFAULT_TIMEZONE = 'Africa/Khartoum';
 
 const SHEETS = {
   FAMILIES: 'Families',
@@ -142,13 +154,33 @@ const SHEETS = {
   META: 'Meta',
 };
 
+const FAMILY_HEADERS = [
+  'id', 'name', 'stageLabel', 'stageGroup', 'patronName', 'patronImage',
+  'patronTransformJson', 'theme', 'hasSpiritualMeans', 'hasAddress', 'hasBirthday', 'order',
+];
+
+const MEMBER_HEADERS = [
+  'id', 'familyId', 'name', 'phone', 'address', 'birthday',
+  'notes', 'visitationNote', 'visitedAt', 'createdAt', 'updatedAt',
+];
+
+const LOG_HEADERS = [
+  'id', 'familyId', 'memberId', 'date', 'type', 'timestamp', 'note',
+];
+
+const TOMBSTONE_HEADERS = [
+  'id', 'kind', 'familyId', 'deletedAt',
+];
+
+const META_HEADERS = ['key', 'value'];
+
 /**
- * شغّل هذه الدالة مرة واحدة من المحرر لإنشاء أوراق قاعدة البيانات والتأكد من الربط.
+ * شغّل هذه الدالة مرة واحدة من المحرر لتجهيز أوراق قاعدة البيانات أو تحديث أعمدة الأوراق الحالية بأمان.
  */
 function setupDatabase() {
   const ss = getSpreadsheet();
   initSheets(ss);
-  Logger.log('تم تجهيز قاعدة البيانات بنجاح: ' + ss.getUrl());
+  Logger.log('تم تجهيز وتحديث قاعدة البيانات بنجاح: ' + ss.getUrl());
   return ss.getUrl();
 }
 
@@ -180,70 +212,131 @@ function getSpreadsheet() {
   return created;
 }
 
+/**
+ * يضمن وجود الورقة وجميع الأعمدة المطلوبة دون حذف أي بيانات موجودة مسبقاً.
+ */
 function getOrCreateSheet(ss, name, headers) {
   const spreadsheet = ss || getSpreadsheet();
   const sheetName = name || SHEETS.FAMILIES;
-  const sheetHeaders = headers || ['id'];
+  const expectedHeaders = headers || ['id'];
 
   let sheet = spreadsheet.getSheetByName(sheetName);
   if (!sheet) {
     sheet = spreadsheet.insertSheet(sheetName);
-    sheet.getRange(1, 1, 1, sheetHeaders.length).setValues([sheetHeaders]);
+    sheet.getRange(1, 1, 1, expectedHeaders.length).setValues([expectedHeaders]);
     sheet.setFrozenRows(1);
-    sheet.getRange(1, 1, 1, sheetHeaders.length).setFontWeight('bold');
+    sheet.getRange(1, 1, 1, expectedHeaders.length).setFontWeight('bold');
+    return sheet;
   }
+
+  // التحقق من وجود جميع الأعمدة في الصف الأول وإضافة أي عمود ناقص (مثل birthday) بأمان
+  const lastCol = sheet.getLastColumn();
+  if (lastCol === 0) {
+    sheet.getRange(1, 1, 1, expectedHeaders.length).setValues([expectedHeaders]);
+    sheet.setFrozenRows(1);
+    sheet.getRange(1, 1, 1, expectedHeaders.length).setFontWeight('bold');
+    return sheet;
+  }
+
+  const currentHeaders = sheet.getRange(1, 1, 1, lastCol).getValues()[0].map(function (h) {
+    return String(h || '').trim();
+  });
+  const missing = expectedHeaders.filter(function (h) {
+    return currentHeaders.indexOf(h) === -1;
+  });
+
+  if (missing.length > 0) {
+    const startCol = currentHeaders.length + 1;
+    sheet.getRange(1, startCol, 1, missing.length).setValues([missing]);
+    sheet.getRange(1, startCol, 1, missing.length).setFontWeight('bold');
+  }
+
   return sheet;
 }
 
 function initSheets(ss) {
   const spreadsheet = ss || getSpreadsheet();
   return {
-    families: getOrCreateSheet(spreadsheet, SHEETS.FAMILIES, [
-      'id', 'name', 'stageLabel', 'stageGroup', 'patronName', 'patronImage',
-      'patronTransformJson', 'theme', 'hasSpiritualMeans', 'hasAddress', 'hasBirthday', 'order'
-    ]),
-    members: getOrCreateSheet(spreadsheet, SHEETS.MEMBERS, [
-      'id', 'familyId', 'name', 'phone', 'address', 'birthday',
-      'notes', 'visitationNote', 'visitedAt', 'createdAt', 'updatedAt'
-    ]),
-    logs: getOrCreateSheet(spreadsheet, SHEETS.LOGS, [
-      'id', 'familyId', 'memberId', 'date', 'type', 'timestamp', 'note'
-    ]),
-    tombstones: getOrCreateSheet(spreadsheet, SHEETS.TOMBSTONES, [
-      'id', 'kind', 'familyId', 'deletedAt'
-    ]),
-    meta: getOrCreateSheet(spreadsheet, SHEETS.META, ['key', 'value']),
+    families: getOrCreateSheet(spreadsheet, SHEETS.FAMILIES, FAMILY_HEADERS),
+    members: getOrCreateSheet(spreadsheet, SHEETS.MEMBERS, MEMBER_HEADERS),
+    logs: getOrCreateSheet(spreadsheet, SHEETS.LOGS, LOG_HEADERS),
+    tombstones: getOrCreateSheet(spreadsheet, SHEETS.TOMBSTONES, TOMBSTONE_HEADERS),
+    meta: getOrCreateSheet(spreadsheet, SHEETS.META, META_HEADERS),
   };
+}
+
+/**
+ * يحوّل قيم الخلايا إلى نص نظيف، ويعالج كائنات Date التي ينشئها Google Sheets تلقائياً
+ * بحيث تبقى تواريخ الميلاد بصيغة DD/MM/YYYY وتواريخ الحضور بصيغة YYYY-MM-DD.
+ */
+function formatCellAsString(val, dateMode) {
+  if (val === undefined || val === null || val === '') return '';
+  if (Object.prototype.toString.call(val) === '[object Date]' && !isNaN(val.getTime())) {
+    const tz = Session.getScriptTimeZone() || DEFAULT_TIMEZONE;
+    if (dateMode === 'dmy') {
+      return Utilities.formatDate(val, tz, 'dd/MM/yyyy');
+    }
+    if (dateMode === 'iso') {
+      return Utilities.formatDate(val, tz, 'yyyy-MM-dd');
+    }
+    return val.toISOString();
+  }
+  return String(val).trim();
 }
 
 function readSheetObjects(sheet) {
   if (!sheet) return [];
   const values = sheet.getDataRange().getValues();
   if (values.length <= 1) return [];
-  const headers = values[0];
+  const headers = values[0].map(function (h) { return String(h || '').trim(); });
   const rows = [];
   for (let i = 1; i < values.length; i++) {
     const row = values[i];
     if (!row[0]) continue;
     const obj = {};
     for (let c = 0; c < headers.length; c++) {
-      obj[headers[c]] = row[c];
+      if (headers[c]) {
+        obj[headers[c]] = row[c];
+      }
     }
     rows.push(obj);
   }
   return rows;
 }
 
-function writeSheetRows(sheet, headers, rows) {
+/**
+ * يكتب الصفوف مع تطبيق تنسيق النص الصريح (@) على الأعمدة الحساسة (phone, birthday, date, visitedAt)
+ * لمنع Google Sheets من تحويل تاريخ الميلاد إلى Date أو حذف الصفر من بداية أرقام التليفون.
+ */
+function writeSheetRows(sheet, headers, rows, textColumns) {
   sheet.clearContents();
-  sheet.getRange(1, 1, 1, headers.length).setValues([headers]);
+  const headerRange = sheet.getRange(1, 1, 1, headers.length);
+  headerRange.setValues([headers]);
+  headerRange.setFontWeight('bold');
+  sheet.setFrozenRows(1);
+
   if (rows.length > 0) {
+    const textColSet = {};
+    (textColumns || []).forEach(function (colName) {
+      textColSet[colName] = true;
+    });
+
+    // تهيئة أعمدة النص الصريح قبل الكتابة
+    headers.forEach(function (h, colIdx) {
+      if (textColSet[h]) {
+        sheet.getRange(2, colIdx + 1, rows.length, 1).setNumberFormat('@');
+      }
+    });
+
     const matrix = rows.map(function (r) {
       return headers.map(function (h) {
         const v = r[h];
-        return v === undefined || v === null ? '' : v;
+        if (v === undefined || v === null) return '';
+        if (textColSet[h]) return String(v).trim();
+        return v;
       });
     });
+
     sheet.getRange(2, 1, matrix.length, headers.length).setValues(matrix);
   }
 }
@@ -265,55 +358,56 @@ function readDatabase() {
       if (f.patronTransformJson) transform = JSON.parse(String(f.patronTransformJson));
     } catch (e) {}
     return {
-      id: String(f.id || ''),
-      name: String(f.name || ''),
-      stageLabel: String(f.stageLabel || f.name || ''),
-      stageGroup: String(f.stageGroup || 'elementary'),
-      patronName: String(f.patronName || ''),
-      patronImage: String(f.patronImage || ''),
+      id: formatCellAsString(f.id, 'raw'),
+      name: formatCellAsString(f.name, 'raw'),
+      stageLabel: formatCellAsString(f.stageLabel || f.name, 'raw'),
+      stageGroup: formatCellAsString(f.stageGroup, 'raw') || 'elementary',
+      patronName: formatCellAsString(f.patronName, 'raw'),
+      patronImage: formatCellAsString(f.patronImage, 'raw'),
       patronTransform: transform,
-      theme: String(f.theme || 'indigo'),
+      theme: formatCellAsString(f.theme, 'raw') || 'indigo',
       hasSpiritualMeans: f.hasSpiritualMeans === true || String(f.hasSpiritualMeans).toLowerCase() === 'true',
       hasAddress: f.hasAddress !== false && String(f.hasAddress).toLowerCase() !== 'false',
-      hasBirthday: f.hasBirthday === true || String(f.hasBirthday).toLowerCase() === 'true',
+      hasBirthday: true,
       order: Number(f.order || idx),
     };
   });
 
   const members = readSheetObjects(s.members).map(function (m) {
+    const visitedRaw = formatCellAsString(m.visitedAt, 'iso');
     return {
-      id: String(m.id || ''),
-      familyId: String(m.familyId || ''),
-      name: String(m.name || ''),
-      phone: String(m.phone || ''),
-      address: String(m.address || ''),
-      birthday: String(m.birthday || ''),
-      notes: String(m.notes || ''),
-      visitationNote: String(m.visitationNote || ''),
-      visitedAt: m.visitedAt ? String(m.visitedAt) : null,
-      createdAt: String(m.createdAt || ''),
-      updatedAt: String(m.updatedAt || ''),
+      id: formatCellAsString(m.id, 'raw'),
+      familyId: formatCellAsString(m.familyId, 'raw'),
+      name: formatCellAsString(m.name, 'raw'),
+      phone: formatCellAsString(m.phone, 'raw'),
+      address: formatCellAsString(m.address, 'raw'),
+      birthday: formatCellAsString(m.birthday, 'dmy'),
+      notes: formatCellAsString(m.notes, 'raw'),
+      visitationNote: formatCellAsString(m.visitationNote, 'raw'),
+      visitedAt: visitedRaw || null,
+      createdAt: formatCellAsString(m.createdAt, 'raw'),
+      updatedAt: formatCellAsString(m.updatedAt, 'raw'),
     };
   });
 
   const logs = readSheetObjects(s.logs).map(function (l) {
     return {
-      id: String(l.id || ''),
-      familyId: String(l.familyId || ''),
-      memberId: String(l.memberId || ''),
-      date: String(l.date || ''),
-      type: String(l.type || 'attendance'),
-      timestamp: String(l.timestamp || ''),
-      note: l.note ? String(l.note) : '',
+      id: formatCellAsString(l.id, 'raw'),
+      familyId: formatCellAsString(l.familyId, 'raw'),
+      memberId: formatCellAsString(l.memberId, 'raw'),
+      date: formatCellAsString(l.date, 'iso'),
+      type: formatCellAsString(l.type, 'raw') || 'attendance',
+      timestamp: formatCellAsString(l.timestamp, 'raw'),
+      note: formatCellAsString(l.note, 'raw'),
     };
   });
 
   const tombstones = readSheetObjects(s.tombstones).map(function (t) {
     return {
-      id: String(t.id || ''),
-      kind: String(t.kind || 'member'),
-      familyId: String(t.familyId || ''),
-      deletedAt: String(t.deletedAt || ''),
+      id: formatCellAsString(t.id, 'raw'),
+      kind: formatCellAsString(t.kind, 'raw') || 'member',
+      familyId: formatCellAsString(t.familyId, 'raw'),
+      deletedAt: formatCellAsString(t.deletedAt, 'raw'),
     };
   });
 
@@ -321,12 +415,12 @@ function readDatabase() {
   const updatedRow = metaRows.find(function (r) { return r.key === 'updatedAt'; });
 
   return {
-    version: 1,
+    version: 2,
     families: families,
     members: members,
     logs: logs,
     tombstones: tombstones,
-    updatedAt: updatedRow ? String(updatedRow.value) : new Date().toISOString(),
+    updatedAt: updatedRow ? formatCellAsString(updatedRow.value, 'raw') : new Date().toISOString(),
   };
 }
 
@@ -353,7 +447,7 @@ function doPost(e) {
     const ss = getSpreadsheet();
     const s = initSheets(ss);
 
-    // Merge tombstones permanently so deleted records never return
+    // دمج سجلات الحذف النهائي (Tombstones) حتى لا يعود أي مخدوم أو سجل محذوف أبداً
     const existingTombstones = readSheetObjects(s.tombstones);
     const tombMap = {};
     existingTombstones.concat(incoming.tombstones || []).forEach(function (t) {
@@ -367,11 +461,7 @@ function doPost(e) {
       if (t.kind === 'log') deletedLogIds[t.id] = true;
     });
 
-    // Write Families
-    const familyHeaders = [
-      'id', 'name', 'stageLabel', 'stageGroup', 'patronName', 'patronImage',
-      'patronTransformJson', 'theme', 'hasSpiritualMeans', 'hasAddress', 'hasBirthday', 'order'
-    ];
+    // 1. حفظ الأسر (مع تفعيل عمود أعياد الميلاد لجميع الأسر)
     const familyRows = (incoming.families || []).map(function (f, idx) {
       return {
         id: f.id,
@@ -384,37 +474,49 @@ function doPost(e) {
         theme: f.theme || 'indigo',
         hasSpiritualMeans: Boolean(f.hasSpiritualMeans),
         hasAddress: f.hasAddress !== false,
-        hasBirthday: Boolean(f.hasBirthday),
+        hasBirthday: true,
         order: typeof f.order === 'number' ? f.order : idx,
       };
     });
-    writeSheetRows(s.families, familyHeaders, familyRows);
+    writeSheetRows(s.families, FAMILY_HEADERS, familyRows, ['id']);
 
-    // Write Members (excluding tombstoned members)
-    const memberHeaders = [
-      'id', 'familyId', 'name', 'phone', 'address', 'birthday',
-      'notes', 'visitationNote', 'visitedAt', 'createdAt', 'updatedAt'
-    ];
-    const cleanMembers = incoming.members.filter(function (m) { return m && m.id && !deletedMemberIds[m.id]; });
-    writeSheetRows(s.members, memberHeaders, cleanMembers);
+    // 2. حفظ المخدومين (مع حماية النص الصريح لأرقام التليفون وتواريخ الميلاد الاختيارية)
+    const cleanMembers = incoming.members
+      .filter(function (m) { return m && m.id && !deletedMemberIds[m.id]; })
+      .map(function (m) {
+        return {
+          id: m.id,
+          familyId: m.familyId || '',
+          name: m.name || '',
+          phone: m.phone ? String(m.phone).trim() : '',
+          address: m.address ? String(m.address).trim() : '',
+          birthday: m.birthday ? String(m.birthday).trim() : '',
+          notes: m.notes ? String(m.notes).trim() : '',
+          visitationNote: m.visitationNote ? String(m.visitationNote).trim() : '',
+          visitedAt: m.visitedAt ? String(m.visitedAt).trim() : '',
+          createdAt: m.createdAt || '',
+          updatedAt: m.updatedAt || '',
+        };
+      });
+    writeSheetRows(s.members, MEMBER_HEADERS, cleanMembers, ['id', 'phone', 'birthday', 'visitedAt']);
 
-    // Write Logs (excluding tombstoned logs or deleted members)
-    const logHeaders = ['id', 'familyId', 'memberId', 'date', 'type', 'timestamp', 'note'];
+    // 3. حفظ سجلات الحضور والوسائط الروحية (مع حماية عمود التاريخ كنص YYYY-MM-DD)
     const cleanLogs = (incoming.logs || []).filter(function (l) {
       return l && l.id && !deletedLogIds[l.id] && !deletedMemberIds[l.memberId];
     });
-    writeSheetRows(s.logs, logHeaders, cleanLogs);
+    writeSheetRows(s.logs, LOG_HEADERS, cleanLogs, ['id', 'date']);
 
-    // Write Tombstones
-    const tombHeaders = ['id', 'kind', 'familyId', 'deletedAt'];
-    writeSheetRows(s.tombstones, tombHeaders, mergedTombstones);
+    // 4. حفظ سجلات الحذف النهائي
+    writeSheetRows(s.tombstones, TOMBSTONE_HEADERS, mergedTombstones, ['id']);
 
-    // Update Meta timestamp
-    writeSheetRows(s.meta, ['key', 'value'], [
-      { key: 'updatedAt', value: new Date().toISOString() },
-    ]);
+    // 5. تحديث وقت آخر مزامنة وإصدار السكربت
+    const nowIso = new Date().toISOString();
+    writeSheetRows(s.meta, META_HEADERS, [
+      { key: 'updatedAt', value: nowIso },
+      { key: 'scriptVersion', value: '2.0' },
+    ], ['key', 'value']);
 
-    return jsonResponse({ ok: true, updatedAt: new Date().toISOString() });
+    return jsonResponse({ ok: true, updatedAt: nowIso, scriptVersion: '2.0' });
   } catch (err) {
     return jsonResponse({ ok: false, error: String(err) });
   } finally {
@@ -422,3 +524,4 @@ function doPost(e) {
   }
 }
 `;
+

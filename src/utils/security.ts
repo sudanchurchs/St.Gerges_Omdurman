@@ -177,7 +177,7 @@ export function sanitizeFamily(raw: unknown, fallbackOrder = 0): FamilyConfig | 
     theme,
     hasSpiritualMeans: Boolean(obj.hasSpiritualMeans),
     hasAddress: obj.hasAddress !== false,
-    hasBirthday: Boolean(obj.hasBirthday),
+    hasBirthday: true,
     order: typeof obj.order === 'number' && Number.isFinite(obj.order) ? obj.order : fallbackOrder,
   };
 }

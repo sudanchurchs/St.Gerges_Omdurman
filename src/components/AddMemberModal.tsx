@@ -190,9 +190,9 @@ export const AddMemberModal: React.FC<Props> = ({
               </div>
             )}
 
-            <div>
+            <div className={!family.hasAddress ? 'sm:col-span-2' : ''}>
               <label htmlFor="new-member-birthday" className="block text-xs font-bold text-stone-700 mb-1.5">
-                تاريخ الميلاد (اختياري)
+                تاريخ الميلاد <span className="text-stone-400 font-semibold">(اختياري)</span>
               </label>
               <input
                 id="new-member-birthday"
@@ -203,6 +203,9 @@ export const AddMemberModal: React.FC<Props> = ({
                 placeholder="DD/MM/YYYY"
                 className="w-full px-3.5 py-2.5 rounded-xl border border-stone-300 focus:border-amber-500 focus:outline-none text-sm font-mono-num text-center"
               />
+              <p className="mt-1 text-[11px] text-stone-500">
+                مثال: 15/05/2010 أو 15/05 — حقل اختياري يمكن تركه فارغاً
+              </p>
             </div>
           </div>
 

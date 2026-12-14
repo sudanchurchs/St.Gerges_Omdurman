@@ -14,8 +14,10 @@ import {
   convertAbsenceDurationToDays,
   getAbsentMembers,
   mergeWithTombstones,
+  parseBirthdayString,
 } from './attendanceLogic';
-import { sanitizeSpreadsheetCell, validateAppsScriptUrl } from './security';
+import { sanitizeFamily, sanitizeSpreadsheetCell, validateAppsScriptUrl } from './security';
+import { GOOGLE_APPS_SCRIPT_CODE } from './googleSheets';
 import {
   extractRosterAndAttendanceFromMatrix,
   isAttendanceMarkCell,
@@ -418,4 +420,35 @@ test('Per-family notifications alert birthdays & 1w/2w/3w/1m absences ONLY for e
   assert.equal(aggregated.every((a) => a.familyId === 'highschool'), true);
   assert.equal(aggregated.length, 2);
 });
+
+test('universal optional birthdays work in all families with Arabic digits & Apps Script v2 text safety', () => {
+  const db = createInitialDatabase();
+  // Every initial family must have hasBirthday enabled
+  assert.equal(db.families.every((f) => f.hasBirthday === true), true);
+
+  // Even legacy cloud family payloads with hasBirthday: false sanitize to hasBirthday: true
+  const legacySanitized = sanitizeFamily({
+    id: 'angels',
+    name: 'أسرة ملائكة',
+    hasBirthday: false,
+  });
+  assert.equal(legacySanitized?.hasBirthday, true);
+
+  // Optional blank birthday parses cleanly to null without errors
+  assert.equal(parseBirthdayString(''), null);
+  assert.equal(parseBirthdayString('   '), null);
+
+  // Supports Arabic-Indic numerals, DD/MM without year, dot separators, and ISO
+  assert.deepEqual(parseBirthdayString('١٤/١٢/٢٠١٠'), { day: 14, month: 12, year: 2010 });
+  assert.deepEqual(parseBirthdayString('15/05'), { day: 15, month: 5, year: null });
+  assert.deepEqual(parseBirthdayString('07.01.2015'), { day: 7, month: 1, year: 2015 });
+  assert.deepEqual(parseBirthdayString('2012-08-22'), { day: 22, month: 8, year: 2012 });
+
+  // Apps Script v2 code enforces plain-text '@' formatting on birthday/phone and Date formatting on read
+  assert.equal(GOOGLE_APPS_SCRIPT_CODE.includes("setNumberFormat('@')"), true);
+  assert.equal(GOOGLE_APPS_SCRIPT_CODE.includes("'birthday'"), true);
+  assert.equal(GOOGLE_APPS_SCRIPT_CODE.includes('formatCellAsString'), true);
+  assert.equal(GOOGLE_APPS_SCRIPT_CODE.includes("scriptVersion', value: '2.0'"), true);
+});
+
 

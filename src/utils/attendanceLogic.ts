@@ -1,5 +1,5 @@
 import type { AttendanceLog, Member, RegularityStatus, SpiritualKey, Tombstone } from '../types';
-import { diffCalendarDays, parseIsoDate } from './arabic';
+import { diffCalendarDays, parseIsoDate, toWesternDigits } from './arabic';
 
 /**
  * Finds the most recent log date for a member & type STRICTLY on or before `activeDate`.
@@ -173,11 +173,11 @@ export interface ParsedBirthday {
  * Parses birthday strings in DD/MM/YYYY, D/M/YYYY, YYYY-MM-DD, or DD-MM-YYYY formats.
  */
 export function parseBirthdayString(raw: string): ParsedBirthday | null {
-  const s = (raw || '').trim();
+  const s = toWesternDigits((raw || '').trim());
   if (!s) return null;
 
-  // YYYY-MM-DD
-  const isoMatch = /^(\d{4})-(\d{1,2})-(\d{1,2})$/.exec(s);
+  // YYYY-MM-DD or YYYY/MM/DD
+  const isoMatch = /^(\d{4})[\/\-.](\d{1,2})[\/\-.](\d{1,2})$/.exec(s);
   if (isoMatch) {
     const year = Number(isoMatch[1]);
     const month = Number(isoMatch[2]);
@@ -187,8 +187,8 @@ export function parseBirthdayString(raw: string): ParsedBirthday | null {
     }
   }
 
-  // DD/MM/YYYY or D/M/YYYY or DD-MM-YYYY
-  const dmyMatch = /^(\d{1,2})[\/\-](\d{1,2})(?:[\/\-](\d{2,4}))?$/.exec(s);
+  // DD/MM/YYYY, D/M/YYYY, DD-MM-YYYY, DD.MM.YYYY, or DD/MM (without year)
+  const dmyMatch = /^(\d{1,2})[\/\-.](\d{1,2})(?:[\/\-.](\d{2,4}))?$/.exec(s);
   if (dmyMatch) {
     const day = Number(dmyMatch[1]);
     const month = Number(dmyMatch[2]);
