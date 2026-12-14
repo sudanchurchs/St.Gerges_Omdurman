@@ -11447,19 +11447,26 @@ var require_client = /* @__PURE__ */ __commonJSMin(((exports, module) => {
 // src/data/initialFamilies.ts
 var import_react = /* @__PURE__ */ __toESM(require_react());
 var import_client = require_client();
-var CHURCH_PATRON_IMAGE = "/src/assets/images/patron_st_george_v2.png";
-var IMG_ANBA_WANAS = "/src/assets/images/patron_anba_wanas_v2.png";
-var IMG_POPE_KYRILLOS = "/src/assets/images/patron_pope_kyrillos_v3.png";
-var IMG_POPE_PETROS = "/src/assets/images/patron_pope_petros_1797201659884.jpg";
-var IMG_ABOUNA_FALTAOUS = "/src/assets/images/patron_abouna_faltaous_v2.png";
-var IMG_VIRGIN_MARY = "/src/assets/images/patron_virgin_mary_1797201660335.jpg";
-var IMG_BIBLE_STUDY = "/src/assets/images/patron_bible_study_v2.png";
+var CHURCH_PATRON_IMAGE = "./src/assets/images/patron_st_george_v2.png";
+var IMG_ANBA_WANAS = "./src/assets/images/patron_anba_wanas_v2.png";
+var IMG_POPE_KYRILLOS = "./src/assets/images/patron_pope_kyrillos_v3.png";
+var IMG_POPE_PETROS = "./src/assets/images/patron_pope_petros_1797201659884.jpg";
+var IMG_ABOUNA_FALTAOUS = "./src/assets/images/patron_abouna_faltaous_v2.png";
+var IMG_VIRGIN_MARY = "./src/assets/images/patron_virgin_mary_1797201660335.jpg";
+var IMG_BIBLE_STUDY = "./src/assets/images/patron_bible_study_v2.png";
 var LEGACY_PATRON_IMAGE_MAP = {
 	"/src/assets/images/patron_st_george_1797201655926.jpg": CHURCH_PATRON_IMAGE,
+	"/src/assets/images/patron_st_george_v2.png": CHURCH_PATRON_IMAGE,
 	"/src/assets/images/patron_anba_wanas_1797201658695.jpg": IMG_ANBA_WANAS,
+	"/src/assets/images/patron_anba_wanas_v2.png": IMG_ANBA_WANAS,
 	"/src/assets/images/patron_pope_kyrillos_1797201658067.jpg": IMG_POPE_KYRILLOS,
 	"/src/assets/images/patron_pope_kyrillos_v2.png": IMG_POPE_KYRILLOS,
-	"/src/assets/images/patron_abouna_faltaous_1797201660987.jpg": IMG_ABOUNA_FALTAOUS
+	"/src/assets/images/patron_pope_kyrillos_v3.png": IMG_POPE_KYRILLOS,
+	"/src/assets/images/patron_pope_petros_1797201659884.jpg": IMG_POPE_PETROS,
+	"/src/assets/images/patron_abouna_faltaous_1797201660987.jpg": IMG_ABOUNA_FALTAOUS,
+	"/src/assets/images/patron_abouna_faltaous_v2.png": IMG_ABOUNA_FALTAOUS,
+	"/src/assets/images/patron_virgin_mary_1797201660335.jpg": IMG_VIRGIN_MARY,
+	"/src/assets/images/patron_bible_study_v2.png": IMG_BIBLE_STUDY
 };
 var DEFAULT_FAMILY_IMAGE_BY_ID = { bible_study: IMG_BIBLE_STUDY };
 var PRESET_PATRON_GALLERY = [
@@ -39109,7 +39116,7 @@ function safeImageSrc(val) {
 	if (typeof val !== "string") return "";
 	const trimmed = val.trim();
 	if (!trimmed) return "";
-	if (trimmed.startsWith("/src/assets/") || trimmed.startsWith("./src/assets/") || trimmed.startsWith("data:image/png;base64,") || trimmed.startsWith("data:image/jpeg;base64,") || trimmed.startsWith("data:image/webp;base64,")) return trimmed;
+	if (trimmed.startsWith("/src/assets/") || trimmed.startsWith("./src/assets/") || trimmed.startsWith("src/assets/") || trimmed.startsWith("./assets/") || trimmed.startsWith("assets/") || trimmed.startsWith("data:image/png;base64,") || trimmed.startsWith("data:image/jpeg;base64,") || trimmed.startsWith("data:image/webp;base64,")) return trimmed;
 	return "";
 }
 function sanitizeFamily(raw, fallbackOrder = 0) {
@@ -41574,6 +41581,76 @@ var ConfirmModal = ({ open, title, description, confirmLabel = "تأكيد", can
 		})
 	});
 };
+// src/assets/images/patron_st_george_v2.png
+var patron_st_george_v2_default = new URL("patron_st_george_v2-CRXfVi8H.png", import.meta.url).href;
+// src/assets/images/patron_anba_wanas_v2.png
+var patron_anba_wanas_v2_default = new URL("patron_anba_wanas_v2-DZEyDVg9.png", import.meta.url).href;
+// src/assets/images/patron_pope_kyrillos_v3.png
+var patron_pope_kyrillos_v3_default = new URL("patron_pope_kyrillos_v3-DOVNh1e_.png", import.meta.url).href;
+// src/assets/images/patron_pope_petros_1797201659884.jpg
+var patron_pope_petros_1797201659884_default = new URL("patron_pope_petros_1797201659884-gW5x6t7Q.jpg", import.meta.url).href;
+// src/assets/images/patron_abouna_faltaous_v2.png
+var patron_abouna_faltaous_v2_default = new URL("patron_abouna_faltaous_v2-DT7EoWFZ.png", import.meta.url).href;
+// src/data/patronAssets.ts
+/**
+* Maps every canonical & legacy patron image filename (regardless of leading `/` or `./` prefix,
+* including older paths already stored in Google Sheets or localStorage) to its Vite-bundled
+* asset URL so images ALWAYS render reliably on GitHub Pages subpaths, root domains, and dev servers.
+*/
+var BUNDLED_BY_FILENAME = {
+	"patron_st_george_v2.png": patron_st_george_v2_default,
+	"patron_st_george_1797201655926.jpg": patron_st_george_v2_default,
+	"patron_anba_wanas_v2.png": patron_anba_wanas_v2_default,
+	"patron_anba_wanas_1797201658695.jpg": patron_anba_wanas_v2_default,
+	"patron_pope_kyrillos_v3.png": patron_pope_kyrillos_v3_default,
+	"patron_pope_kyrillos_v2.png": patron_pope_kyrillos_v3_default,
+	"patron_pope_kyrillos_1797201658067.jpg": patron_pope_kyrillos_v3_default,
+	"patron_pope_petros_1797201659884.jpg": patron_pope_petros_1797201659884_default,
+	"patron_abouna_faltaous_v2.png": patron_abouna_faltaous_v2_default,
+	"patron_abouna_faltaous_1797201660987.jpg": patron_abouna_faltaous_v2_default,
+	"patron_virgin_mary_1797201660335.jpg": new URL("patron_virgin_mary_1797201660335-DDYARuPK.jpg", import.meta.url).href,
+	"patron_bible_study_v2.png": new URL("patron_bible_study_v2-DifU4dMj.png", import.meta.url).href
+};
+var PREBAKED_TRANSPARENT_FILENAMES = /* @__PURE__ */ new Set([
+	"patron_st_george_v2.png",
+	"patron_st_george_1797201655926.jpg",
+	"patron_anba_wanas_v2.png",
+	"patron_anba_wanas_1797201658695.jpg",
+	"patron_pope_kyrillos_v3.png",
+	"patron_pope_kyrillos_v2.png",
+	"patron_pope_kyrillos_1797201658067.jpg",
+	"patron_abouna_faltaous_v2.png",
+	"patron_abouna_faltaous_1797201660987.jpg",
+	"patron_bible_study_v2.png"
+]);
+function extractFilename(raw) {
+	const clean = raw.split(/[?#]/)[0].trim();
+	const idx = clean.lastIndexOf("/");
+	return idx >= 0 ? clean.slice(idx + 1) : clean;
+}
+/**
+* Resolves any stored patron image path to a guaranteed-working browser URL
+* (bundled Vite asset URL when known, or subpath-safe relative URL otherwise).
+*/
+function resolvePatronImageSrc(rawSrc) {
+	const trimmed = (rawSrc || "").trim();
+	if (!trimmed) return "";
+	if (trimmed.startsWith("data:image/") || trimmed.startsWith("blob:")) return trimmed;
+	const filename = extractFilename(trimmed);
+	if (filename && BUNDLED_BY_FILENAME[filename]) return BUNDLED_BY_FILENAME[filename];
+	if (trimmed.startsWith("/src/assets/") || trimmed.startsWith("/assets/")) return `.${trimmed}`;
+	return trimmed;
+}
+/**
+* Returns true if the image is already a pre-baked 32-bit RGBA transparent PNG cutout
+* (including Vite-hashed production filenames like `patron_pope_kyrillos_v3-Ck8xA12b.png`).
+*/
+function isPrebakedTransparentPatron(rawSrc, resolvedSrc) {
+	const filename = extractFilename(rawSrc || "");
+	if (filename && PREBAKED_TRANSPARENT_FILENAMES.has(filename)) return true;
+	const target = resolvedSrc || rawSrc || "";
+	return /_v\d+(?:-[A-Za-z0-9_-]+)?\.png(?:[?#].*)?$/i.test(target);
+}
 // src/utils/imageTools.ts
 var cutoutCache = /* @__PURE__ */ new Map();
 /**
@@ -41742,36 +41819,42 @@ var DEFAULT_TRANSFORM$1 = {
 };
 /**
 * Displays full-height patron cutout artwork with zero box/frame around it,
+* resolving bundled patron assets safely across root domains and GitHub Pages subpaths,
 * automatically converting pure-white studio JPGs into clean transparent PNG cutouts
 * via cached Canvas border flood-fill, or showing a clean Coptic cross emblem if no patron image is set.
 */
 var PatronVisual = ({ src, alt, transform = DEFAULT_TRANSFORM$1, heightClass = "h-32", fallbackColor = "#92400E" }) => {
+	const resolvedSrc = resolvePatronImageSrc(src);
 	const [processedSrc, setProcessedSrc] = (0, import_react.useState)("");
 	const [failed, setFailed] = (0, import_react.useState)(false);
 	(0, import_react.useEffect)(() => {
 		let active = true;
 		setFailed(false);
-		if (!src) {
+		if (!resolvedSrc) {
 			setProcessedSrc("");
 			return;
 		}
-		if (!transform.removeWhiteBg || src.startsWith("data:image/png") || /_v\d+\.png$/i.test(src)) {
-			setProcessedSrc(src);
+		if (!transform.removeWhiteBg || resolvedSrc.startsWith("data:image/png") || isPrebakedTransparentPatron(src, resolvedSrc)) {
+			setProcessedSrc(resolvedSrc);
 			return;
 		}
-		removeExteriorBackgroundToPng(src, {
+		removeExteriorBackgroundToPng(resolvedSrc, {
 			tolerance: 28,
 			maxHeight: 520
 		}).then((cutout) => {
 			if (active) setProcessedSrc(cutout);
 		}).catch(() => {
-			if (active) setProcessedSrc(src);
+			if (active) setProcessedSrc(resolvedSrc);
 		});
 		return () => {
 			active = false;
 		};
-	}, [src, transform.removeWhiteBg]);
-	if (!src || failed) return /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
+	}, [
+		src,
+		resolvedSrc,
+		transform.removeWhiteBg
+	]);
+	if (!resolvedSrc || failed) return /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
 		className: `${heightClass} aspect-[3/4] flex items-center justify-center select-none pointer-events-none`,
 		"aria-hidden": "true",
 		children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)("svg", {
@@ -41827,7 +41910,7 @@ var PatronVisual = ({ src, alt, transform = DEFAULT_TRANSFORM$1, heightClass = "
 			})
 		})
 	});
-	const displaySrc = processedSrc || src;
+	const displaySrc = processedSrc || resolvedSrc;
 	return /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
 		className: `${heightClass} flex items-end justify-center shrink-0 overflow-visible select-none pointer-events-none`,
 		children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)("img", {
@@ -41923,7 +42006,7 @@ var FamilyCustomizeModal = ({ open, family, onClose, onSave, onDeleteFamily }) =
 		setProcessingBg(true);
 		setError("");
 		try {
-			const pngCutout = await removeExteriorBackgroundToPng(source, {
+			const pngCutout = await removeExteriorBackgroundToPng(resolvePatronImageSrc(source), {
 				tolerance: bgTolerance,
 				maxHeight: 540
 			});

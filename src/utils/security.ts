@@ -126,6 +126,9 @@ function safeImageSrc(val: unknown): string {
   if (
     trimmed.startsWith('/src/assets/') ||
     trimmed.startsWith('./src/assets/') ||
+    trimmed.startsWith('src/assets/') ||
+    trimmed.startsWith('./assets/') ||
+    trimmed.startsWith('assets/') ||
     trimmed.startsWith('data:image/png;base64,') ||
     trimmed.startsWith('data:image/jpeg;base64,') ||
     trimmed.startsWith('data:image/webp;base64,')

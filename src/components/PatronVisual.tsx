@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import type { PatronImageTransform } from '../types';
+import { isPrebakedTransparentPatron, resolvePatronImageSrc } from '../data/patronAssets';
 import { removeExteriorBackgroundToPng } from '../utils/imageTools';
 
 interface Props {
@@ -20,6 +21,7 @@ const DEFAULT_TRANSFORM: PatronImageTransform = {
 
 /**
  * Displays full-height patron cutout artwork with zero box/frame around it,
+ * resolving bundled patron assets safely across root domains and GitHub Pages subpaths,
  * automatically converting pure-white studio JPGs into clean transparent PNG cutouts
  * via cached Canvas border flood-fill, or showing a clean Coptic cross emblem if no patron image is set.
  */
@@ -30,6 +32,7 @@ export const PatronVisual: React.FC<Props> = ({
   heightClass = 'h-32',
   fallbackColor = '#92400E',
 }) => {
+  const resolvedSrc = resolvePatronImageSrc(src);
   const [processedSrc, setProcessedSrc] = useState<string>('');
   const [failed, setFailed] = useState(false);
 
@@ -37,30 +40,34 @@ export const PatronVisual: React.FC<Props> = ({
     let active = true;
     setFailed(false);
 
-    if (!src) {
+    if (!resolvedSrc) {
       setProcessedSrc('');
       return;
     }
 
-    if (!transform.removeWhiteBg || src.startsWith('data:image/png') || /_v\d+\.png$/i.test(src)) {
-      setProcessedSrc(src);
+    if (
+      !transform.removeWhiteBg ||
+      resolvedSrc.startsWith('data:image/png') ||
+      isPrebakedTransparentPatron(src, resolvedSrc)
+    ) {
+      setProcessedSrc(resolvedSrc);
       return;
     }
 
-    removeExteriorBackgroundToPng(src, { tolerance: 28, maxHeight: 520 })
+    removeExteriorBackgroundToPng(resolvedSrc, { tolerance: 28, maxHeight: 520 })
       .then((cutout) => {
         if (active) setProcessedSrc(cutout);
       })
       .catch(() => {
-        if (active) setProcessedSrc(src);
+        if (active) setProcessedSrc(resolvedSrc);
       });
 
     return () => {
       active = false;
     };
-  }, [src, transform.removeWhiteBg]);
+  }, [src, resolvedSrc, transform.removeWhiteBg]);
 
-  if (!src || failed) {
+  if (!resolvedSrc || failed) {
     return (
       <div
         className={`${heightClass} aspect-[3/4] flex items-center justify-center select-none pointer-events-none`}
@@ -82,7 +89,7 @@ export const PatronVisual: React.FC<Props> = ({
     );
   }
 
-  const displaySrc = processedSrc || src;
+  const displaySrc = processedSrc || resolvedSrc;
 
   return (
     <div

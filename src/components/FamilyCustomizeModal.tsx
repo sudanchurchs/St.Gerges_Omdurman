@@ -2,6 +2,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import { Eraser, ImagePlus, RotateCcw, SlidersHorizontal, Trash2, X } from 'lucide-react';
 import type { FamilyConfig, FamilyThemeKey, MinistryStage, PatronImageTransform } from '../types';
 import { PRESET_PATRON_GALLERY } from '../data/initialFamilies';
+import { resolvePatronImageSrc } from '../data/patronAssets';
 import { fileToResizedDataUrl, removeExteriorBackgroundToPng } from '../utils/imageTools';
 import { MAX_UPLOAD_BYTES } from '../utils/security';
 import { FAMILY_THEMES, THEME_LIST } from '../utils/themes';
@@ -103,7 +104,7 @@ export const FamilyCustomizeModal: React.FC<Props> = ({
     setProcessingBg(true);
     setError('');
     try {
-      const pngCutout = await removeExteriorBackgroundToPng(source, {
+      const pngCutout = await removeExteriorBackgroundToPng(resolvePatronImageSrc(source), {
         tolerance: bgTolerance,
         maxHeight: 540,
       });

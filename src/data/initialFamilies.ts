@@ -1,20 +1,27 @@
 import type { ChurchDatabase, FamilyConfig, Member } from '../types';
 
-export const CHURCH_PATRON_IMAGE = '/src/assets/images/patron_st_george_v2.png';
+export const CHURCH_PATRON_IMAGE = './src/assets/images/patron_st_george_v2.png';
 
-const IMG_ANBA_WANAS = '/src/assets/images/patron_anba_wanas_v2.png';
-const IMG_POPE_KYRILLOS = '/src/assets/images/patron_pope_kyrillos_v3.png';
-const IMG_POPE_PETROS = '/src/assets/images/patron_pope_petros_1797201659884.jpg';
-const IMG_ABOUNA_FALTAOUS = '/src/assets/images/patron_abouna_faltaous_v2.png';
-const IMG_VIRGIN_MARY = '/src/assets/images/patron_virgin_mary_1797201660335.jpg';
-const IMG_BIBLE_STUDY = '/src/assets/images/patron_bible_study_v2.png';
+const IMG_ANBA_WANAS = './src/assets/images/patron_anba_wanas_v2.png';
+const IMG_POPE_KYRILLOS = './src/assets/images/patron_pope_kyrillos_v3.png';
+const IMG_POPE_PETROS = './src/assets/images/patron_pope_petros_1797201659884.jpg';
+const IMG_ABOUNA_FALTAOUS = './src/assets/images/patron_abouna_faltaous_v2.png';
+const IMG_VIRGIN_MARY = './src/assets/images/patron_virgin_mary_1797201660335.jpg';
+const IMG_BIBLE_STUDY = './src/assets/images/patron_bible_study_v2.png';
 
 export const LEGACY_PATRON_IMAGE_MAP: Readonly<Record<string, string>> = {
   '/src/assets/images/patron_st_george_1797201655926.jpg': CHURCH_PATRON_IMAGE,
+  '/src/assets/images/patron_st_george_v2.png': CHURCH_PATRON_IMAGE,
   '/src/assets/images/patron_anba_wanas_1797201658695.jpg': IMG_ANBA_WANAS,
+  '/src/assets/images/patron_anba_wanas_v2.png': IMG_ANBA_WANAS,
   '/src/assets/images/patron_pope_kyrillos_1797201658067.jpg': IMG_POPE_KYRILLOS,
   '/src/assets/images/patron_pope_kyrillos_v2.png': IMG_POPE_KYRILLOS,
+  '/src/assets/images/patron_pope_kyrillos_v3.png': IMG_POPE_KYRILLOS,
+  '/src/assets/images/patron_pope_petros_1797201659884.jpg': IMG_POPE_PETROS,
   '/src/assets/images/patron_abouna_faltaous_1797201660987.jpg': IMG_ABOUNA_FALTAOUS,
+  '/src/assets/images/patron_abouna_faltaous_v2.png': IMG_ABOUNA_FALTAOUS,
+  '/src/assets/images/patron_virgin_mary_1797201660335.jpg': IMG_VIRGIN_MARY,
+  '/src/assets/images/patron_bible_study_v2.png': IMG_BIBLE_STUDY,
 };
 
 export const DEFAULT_FAMILY_IMAGE_BY_ID: Readonly<Record<string, string>> = {
