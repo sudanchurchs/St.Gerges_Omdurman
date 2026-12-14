@@ -15,6 +15,9 @@ concurrency:
 jobs:
   build-and-deploy:
     runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.site_url.outputs.url }}
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -31,6 +34,7 @@ jobs:
         run: npm run build
 
       - name: Set absolute GitHub Pages URL for link previews
+        id: site_url
         env:
           REPO_OWNER: ${{ github.repository_owner }}
           REPO_NAME: ${{ github.event.repository.name }}
@@ -42,6 +46,7 @@ jobs:
           else
             SITE_URL="https://${OWNER_LOWER}.github.io/${REPO_NAME}"
           fi
+          echo "url=${SITE_URL}/" >> "$GITHUB_OUTPUT"
           SITE_URL="$SITE_URL" node -e '
             const fs = require("fs");
             const siteUrl = process.env.SITE_URL;
@@ -68,3 +73,13 @@ jobs:
           publish_branch: gh-pages
           force_orphan: true
           enable_jekyll: false
+
+      - name: Publish live URL in run summary
+        run: |
+          {
+            echo "### رابط الموقع المباشر"
+            echo ""
+            echo "🌐 **${{ steps.site_url.outputs.url }}**"
+            echo ""
+            echo "إذا لم يفتح الرابط بعد، فعّل GitHub Pages مرة واحدة من: **Settings → Pages → Branch: \`gh-pages\` / \`(root)\` → Save**."
+          } >> "$GITHUB_STEP_SUMMARY"
