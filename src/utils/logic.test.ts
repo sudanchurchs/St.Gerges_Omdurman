@@ -22,6 +22,12 @@ import {
   parseAttendanceDateHeader,
 } from './excel';
 import { createInitialDatabase } from '../data/initialFamilies';
+import { buildPdfPeriodRange, buildPdfReportData } from './pdfReport';
+import {
+  computeEnabledNotifications,
+  computeFamilyNotifications,
+  createDefaultFamilyNotificationSetting,
+} from './notifications';
 import type { AttendanceLog, Member, Tombstone } from '../types';
 
 test('normalizeArabic handles hamza, ta marbuta, alef maksura, and diacritics', () => {
@@ -198,3 +204,218 @@ test('Excel/HTML matrix importer detects date columns and "+" attendance marks a
   assert.equal(reimported.matchedExistingCount, 2);
   assert.equal(reimported.importedMarksCount, 4);
 });
+
+test('PDF report builder accurately filters week/month/year/custom/all attendance and retains complete member database', () => {
+  const db = createInitialDatabase();
+  const fam = db.families.find((f) => f.id === 'grade3')!;
+  const members = db.members.filter((m) => m.familyId === 'grade3');
+  const m1 = members[0];
+  const m2 = members[1];
+
+  const logs: AttendanceLog[] = [
+    { id: 'a1', familyId: 'grade3', memberId: m1.id, date: '2026-11-10', type: 'attendance', timestamp: '2026-11-10T09:00:00Z' },
+    { id: 'a2', familyId: 'grade3', memberId: m1.id, date: '2026-12-06', type: 'attendance', timestamp: '2026-12-06T09:00:00Z' },
+    { id: 'a3', familyId: 'grade3', memberId: m2.id, date: '2026-12-13', type: 'attendance', timestamp: '2026-12-13T09:00:00Z' },
+    { id: 'a4', familyId: 'grade3', memberId: m1.id, date: '2026-12-13', type: 'attendance', timestamp: '2026-12-13T09:00:00Z' },
+  ];
+
+  // Week ending 2026-12-14 -> [2026-12-08 .. 2026-12-14]
+  const weekRange = buildPdfPeriodRange({
+    periodMode: 'week',
+    referenceDate: '2026-12-14',
+    month: 12,
+    year: 2026,
+    customStart: '2026-12-01',
+    customEnd: '2026-12-14',
+    includeAttendance: true,
+    includeDatabase: true,
+  });
+  assert.equal(weekRange.startDate, '2026-12-08');
+  assert.equal(weekRange.endDate, '2026-12-14');
+
+  const decReport = buildPdfReportData(
+    fam,
+    members,
+    logs,
+    {
+      periodMode: 'month',
+      referenceDate: '2026-12-14',
+      month: 12,
+      year: 2026,
+      customStart: '2026-12-01',
+      customEnd: '2026-12-14',
+      includeAttendance: true,
+      includeDatabase: true,
+    },
+    '2026-12-14'
+  );
+  // December has 2 recorded dates (Dec 6 and Dec 13); Nov 10 excluded from period
+  assert.deepEqual(decReport.recordedDatesInPeriod, ['2026-12-06', '2026-12-13']);
+  // Complete database retains ALL members of grade3
+  assert.equal(decReport.memberRows.length, members.length);
+  const rowM1 = decReport.memberRows.find((r) => r.member.id === m1.id)!;
+  assert.equal(rowM1.periodAttendanceCount, 2);
+  assert.equal(rowM1.totalAllTimeAttendance, 3);
+
+  const yearReport = buildPdfReportData(
+    fam,
+    members,
+    logs,
+    {
+      periodMode: 'year',
+      referenceDate: '2026-12-14',
+      month: 12,
+      year: 2026,
+      customStart: '2026-01-01',
+      customEnd: '2026-12-31',
+      includeAttendance: true,
+      includeDatabase: true,
+    },
+    '2026-12-14'
+  );
+  assert.equal(yearReport.recordedDatesInPeriod.length, 3);
+});
+
+test('Per-family notifications alert birthdays & 1w/2w/3w/1m absences ONLY for enabled families', () => {
+  const db = createInitialDatabase();
+  const fam = db.families.find((f) => f.id === 'highschool')!;
+  const otherFam = db.families.find((f) => f.id === 'prep')!;
+  const todayIso = '2026-12-14';
+
+  const testMembers: Member[] = [
+    {
+      id: 'hm1',
+      familyId: 'highschool',
+      name: 'مينا عيد ميلاد اليوم',
+      phone: '0912345678',
+      address: 'المسالمة',
+      birthday: '14/12/2010',
+      notes: '',
+      visitationNote: '',
+      visitedAt: null,
+      createdAt: '2026-01-01T00:00:00Z',
+      updatedAt: '2026-01-01T00:00:00Z',
+    },
+    {
+      id: 'hm2',
+      familyId: 'highschool',
+      name: 'كيرلس غائب 3 أسابيع',
+      phone: '0922334455',
+      address: 'الثورة',
+      birthday: '',
+      notes: '',
+      visitationNote: '',
+      visitedAt: null,
+      createdAt: '2026-01-01T00:00:00Z',
+      updatedAt: '2026-01-01T00:00:00Z',
+    },
+    {
+      id: 'hm3',
+      familyId: 'highschool',
+      name: 'مارينا حضرت أمس',
+      phone: '0911112222',
+      address: 'الموردة',
+      birthday: '',
+      notes: '',
+      visitationNote: '',
+      visitedAt: null,
+      createdAt: '2026-01-01T00:00:00Z',
+      updatedAt: '2026-01-01T00:00:00Z',
+    },
+    {
+      id: 'pm1',
+      familyId: 'prep',
+      name: 'مخدوم أسرة غير مفعلة',
+      phone: '',
+      address: '',
+      birthday: '14/12/2012',
+      notes: '',
+      visitationNote: '',
+      visitedAt: null,
+      createdAt: '2026-01-01T00:00:00Z',
+      updatedAt: '2026-01-01T00:00:00Z',
+    },
+  ];
+
+  const testLogs: AttendanceLog[] = [
+    { id: 'l1', familyId: 'highschool', memberId: 'hm1', date: '2026-12-13', type: 'attendance', timestamp: '2026-12-13T09:00:00Z' },
+    { id: 'l2', familyId: 'highschool', memberId: 'hm2', date: '2026-11-20', type: 'attendance', timestamp: '2026-11-20T09:00:00Z' }, // 24 days absent
+    { id: 'l3', familyId: 'highschool', memberId: 'hm3', date: '2026-12-13', type: 'attendance', timestamp: '2026-12-13T09:00:00Z' },
+  ];
+
+  // Disabled family -> 0 alerts
+  const disabledAlerts = computeFamilyNotifications(
+    fam,
+    testMembers.filter((m) => m.familyId === 'highschool'),
+    testLogs,
+    todayIso,
+    { ...createDefaultFamilyNotificationSetting(), enabled: false }
+  );
+  assert.equal(disabledAlerts.length, 0);
+
+  // Enabled with 21-day (3 weeks) threshold -> catches birthday today (hm1) AND 24-day absence (hm2), excludes hm3
+  const enabled21 = computeFamilyNotifications(
+    fam,
+    testMembers.filter((m) => m.familyId === 'highschool'),
+    testLogs,
+    todayIso,
+    {
+      enabled: true,
+      birthdaysEnabled: true,
+      birthdayDaysAhead: 7,
+      visitationEnabled: true,
+      absenceDaysThreshold: 21,
+      includeNeverAttended: false,
+    }
+  );
+  assert.equal(enabled21.length, 2);
+  assert.equal(enabled21.some((a) => a.kind === 'birthday' && a.memberId === 'hm1'), true);
+  assert.equal(enabled21.some((a) => a.kind === 'visitation' && a.memberId === 'hm2'), true);
+
+  // With 30-day (1 month) threshold -> 24-day absence (hm2) NOT alerted yet, only birthday (hm1)
+  const enabled30 = computeFamilyNotifications(
+    fam,
+    testMembers.filter((m) => m.familyId === 'highschool'),
+    testLogs,
+    todayIso,
+    {
+      enabled: true,
+      birthdaysEnabled: true,
+      birthdayDaysAhead: 7,
+      visitationEnabled: true,
+      absenceDaysThreshold: 30,
+      includeNeverAttended: false,
+    }
+  );
+  assert.equal(enabled30.length, 1);
+  assert.equal(enabled30[0].kind, 'birthday');
+
+  // Aggregator strictly ignores disabled families (prep has birthday today, must NOT appear!)
+  const aggregated = computeEnabledNotifications(
+    [fam, otherFam],
+    testMembers,
+    testLogs,
+    todayIso,
+    {
+      highschool: {
+        enabled: true,
+        birthdaysEnabled: true,
+        birthdayDaysAhead: 7,
+        visitationEnabled: true,
+        absenceDaysThreshold: 14,
+        includeNeverAttended: false,
+      },
+      prep: {
+        enabled: false,
+        birthdaysEnabled: true,
+        birthdayDaysAhead: 7,
+        visitationEnabled: true,
+        absenceDaysThreshold: 7,
+        includeNeverAttended: true,
+      },
+    }
+  );
+  assert.equal(aggregated.every((a) => a.familyId === 'highschool'), true);
+  assert.equal(aggregated.length, 2);
+});
+

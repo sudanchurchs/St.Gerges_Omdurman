@@ -3,8 +3,10 @@ import type {
   AttendanceLog,
   ChurchDatabase,
   FamilyConfig,
+  FamilyNotificationSetting,
   FontSizeScale,
   Member,
+  NotificationPreferencesMap,
   SpiritualKey,
   SyncConfig,
   SyncStatus,
@@ -28,6 +30,21 @@ import {
   pullCloudDatabase,
   pushCloudDatabase,
 } from './utils/googleSheets';
+import {
+  computeEnabledNotifications,
+  dispatchBrowserNotification,
+  getBrowserNotificationStatus,
+  getFamilyNotificationSetting,
+  loadNotificationPrefs,
+  loadReadNotificationIds,
+  loadSentBrowserNotifIds,
+  registerNotificationServiceWorker,
+  requestBrowserNotificationPermission,
+  saveNotificationPrefs,
+  saveReadNotificationIds,
+  saveSentBrowserNotifIds,
+  type BrowserNotifPermissionState,
+} from './utils/notifications';
 import { sanitizeDatabasePayload } from './utils/security';
 import { AddMemberModal } from './components/AddMemberModal';
 import { ConfirmModal } from './components/ConfirmModal';
@@ -35,6 +52,7 @@ import { FamilyCustomizeModal } from './components/FamilyCustomizeModal';
 import { FamilyWorkspace } from './components/FamilyWorkspace';
 import { GoogleSheetsModal } from './components/GoogleSheetsModal';
 import { HomeDashboard } from './components/HomeDashboard';
+import { NotificationCenterModal } from './components/NotificationCenterModal';
 import { ToastContainer } from './components/ToastContainer';
 
 const DB_STORAGE_KEY = 'mar_girgis_omdurman_db_v1';
@@ -128,10 +146,19 @@ export default function App() {
   // Modals
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [addMemberOpen, setAddMemberOpen] = useState(false);
+  const [notifCenterOpen, setNotifCenterOpen] = useState(false);
   const [customizeModal, setCustomizeModal] = useState<{ open: boolean; family: FamilyConfig | null }>({
     open: false,
     family: null,
   });
+
+  // Per-family servant notifications (stored locally per device)
+  const [notifPrefs, setNotifPrefs] = useState<NotificationPreferencesMap>(loadNotificationPrefs);
+  const [readNotifIds, setReadNotifIds] = useState<Set<string>>(loadReadNotificationIds);
+  const [browserPermission, setBrowserPermission] = useState<BrowserNotifPermissionState>(
+    getBrowserNotificationStatus
+  );
+  const [notifTick, setNotifTick] = useState(0);
   const [confirmState, setConfirmState] = useState<{
     open: boolean;
     title: string;
@@ -158,7 +185,7 @@ export default function App() {
     setToasts((prev) => [...prev.slice(-3), { id, type, message }]);
     setTimeout(() => {
       setToasts((prev) => prev.filter((t) => t.id !== id));
-    }, 4200);
+    }, 4800);
   }, []);
 
   const dismissToast = useCallback((id: string) => {
@@ -192,6 +219,34 @@ export default function App() {
       // ignore
     }
   }, [syncConfig]);
+
+  // Persist per-family notification preferences & read IDs
+  useEffect(() => {
+    saveNotificationPrefs(notifPrefs);
+  }, [notifPrefs]);
+
+  useEffect(() => {
+    saveReadNotificationIds(readNotifIds);
+  }, [readNotifIds]);
+
+  // Register lightweight SW if browser permission already granted & check notifications periodically
+  useEffect(() => {
+    if (getBrowserNotificationStatus() === 'granted') {
+      void registerNotificationServiceWorker();
+    }
+    const interval = window.setInterval(() => setNotifTick((n) => n + 1), 15 * 60 * 1000);
+    const onVisible = () => {
+      if (document.visibilityState === 'visible') {
+        setBrowserPermission(getBrowserNotificationStatus());
+        setNotifTick((n) => n + 1);
+      }
+    };
+    document.addEventListener('visibilitychange', onVisible);
+    return () => {
+      window.clearInterval(interval);
+      document.removeEventListener('visibilitychange', onVisible);
+    };
+  }, []);
 
   /**
    * Optimistic mutation helper with serialized per-family write queue and automatic rollback on cloud failure.
@@ -734,6 +789,141 @@ export default function App() {
     pushToast('info', 'تم التحويل إلى الوضع المحلي.');
   };
 
+  // Live computed notifications strictly for servant-enabled families
+  const enabledNotifications = useMemo(
+    () =>
+      computeEnabledNotifications(
+        db.families,
+        db.members,
+        db.logs,
+        todayIso,
+        notifPrefs
+      ),
+    [db.families, db.members, db.logs, todayIso, notifPrefs, notifTick]
+  );
+
+  const unreadNotificationsCount = useMemo(
+    () => enabledNotifications.filter((n) => !readNotifIds.has(n.id)).length,
+    [enabledNotifications, readNotifIds]
+  );
+
+  const enabledNotifFamiliesCount = useMemo(
+    () => db.families.filter((f) => getFamilyNotificationSetting(notifPrefs, f.id).enabled).length,
+    [db.families, notifPrefs]
+  );
+
+  const selectedFamilyAlerts = useMemo(
+    () =>
+      selectedFamily
+        ? enabledNotifications.filter((n) => n.familyId === selectedFamily.id)
+        : [],
+    [enabledNotifications, selectedFamily]
+  );
+
+  // Automatic delivery of unsent notifications (both in-app toast summary + native browser/OS notification)
+  useEffect(() => {
+    if (enabledNotifications.length === 0) return;
+    const sent = loadSentBrowserNotifIds();
+    const unsent = enabledNotifications.filter((n) => !sent.has(n.id) && !readNotifIds.has(n.id));
+    if (unsent.length === 0) return;
+
+    const birthdays = unsent.filter((n) => n.kind === 'birthday');
+    const visitations = unsent.filter((n) => n.kind === 'visitation');
+    const summaryParts: string[] = [];
+    if (birthdays.length > 0) summaryParts.push(`${birthdays.length} عيد ميلاد`);
+    if (visitations.length > 0) summaryParts.push(`${visitations.length} حالة افتقاد`);
+
+    const summaryTitle = `تنبيهات أسر كنيسة مارجرجس (${unsent.length})`;
+    const firstItem = unsent[0];
+    const summaryBody =
+      unsent.length === 1
+        ? `${firstItem.title} — ${firstItem.body}`
+        : `لديك ${summaryParts.join(' و')} في الأسر المفعّلة — أبرزها: ${firstItem.title}`;
+
+    pushToast('info', `${summaryTitle}: ${summaryBody}`);
+
+    if (getBrowserNotificationStatus() === 'granted') {
+      void dispatchBrowserNotification(summaryTitle, summaryBody, `stgeorge-digest-${todayIso}`);
+    }
+
+    for (const item of unsent) {
+      sent.add(item.id);
+    }
+    saveSentBrowserNotifIds(sent);
+  }, [enabledNotifications, readNotifIds, todayIso, pushToast]);
+
+  const handleRequestBrowserPermission = useCallback(async () => {
+    const perm = await requestBrowserNotificationPermission();
+    setBrowserPermission(perm);
+    if (perm === 'granted') {
+      pushToast('success', 'تم تفعيل إشعارات الجهاز بنجاح! ستصلك التنبيهات على المتصفح والهاتف.');
+    } else if (perm === 'denied') {
+      pushToast('warning', 'تم حظر إشعارات المتصفح من إعدادات الجهاز؛ ستصلك الإشعارات دائماً داخل التطبيق.');
+    } else {
+      pushToast('info', 'الإشعارات مفعّلة داخل التطبيق عبر جرس التنبيهات.');
+    }
+  }, [pushToast]);
+
+  const notifPrefsRef = useRef(notifPrefs);
+  notifPrefsRef.current = notifPrefs;
+
+  const handleUpdateFamilyNotificationSetting = useCallback(
+    (familyId: string, familyName: string, patch: Partial<FamilyNotificationSetting>) => {
+      const current = getFamilyNotificationSetting(notifPrefsRef.current, familyId);
+      setNotifPrefs((prev) => {
+        const latest = getFamilyNotificationSetting(prev, familyId);
+        return { ...prev, [familyId]: { ...latest, ...patch } };
+      });
+      if (patch.enabled === true && !current.enabled) {
+        if (getBrowserNotificationStatus() === 'default') {
+          void requestBrowserNotificationPermission().then((perm) => setBrowserPermission(perm));
+        }
+        pushToast(
+          'success',
+          `تم تفعيل إشعارات «${familyName}»! ستصلك تنبيهات أعياد الميلاد والافتقاد تلقائياً.`
+        );
+      } else if (patch.enabled === false && current.enabled) {
+        pushToast('info', `تم إيقاف إشعارات «${familyName}».`);
+      }
+    },
+    [pushToast]
+  );
+
+  const handleSendTestNotification = useCallback(
+    async (family?: FamilyConfig) => {
+      const targetName = family ? family.name : 'الأسر المفعّلة';
+      const title = `إشعار تجريبي — ${targetName}`;
+      const body = `الإشعارات تعمل بنجاح 100% في ${targetName}! ستصلك تنبيهات أعياد الميلاد وحالات الافتقاد فور تحققها.`;
+      pushToast('success', `${title}: ${body}`);
+
+      let perm = getBrowserNotificationStatus();
+      if (perm === 'default') {
+        perm = await requestBrowserNotificationPermission();
+        setBrowserPermission(perm);
+      }
+      if (perm === 'granted') {
+        await dispatchBrowserNotification(title, body, `stgeorge-test-${Date.now()}`);
+      }
+    },
+    [pushToast]
+  );
+
+  const handleMarkNotifRead = useCallback((id: string) => {
+    setReadNotifIds((prev) => {
+      const next = new Set(prev);
+      next.add(id);
+      return next;
+    });
+  }, []);
+
+  const handleMarkAllNotifRead = useCallback((ids: string[]) => {
+    setReadNotifIds((prev) => {
+      const next = new Set(prev);
+      for (const id of ids) next.add(id);
+      return next;
+    });
+  }, []);
+
   return (
     <>
       {selectedFamily ? (
@@ -766,6 +956,19 @@ export default function App() {
           onRestoreJsonFile={handleRestoreJsonFile}
           highlightedMemberId={highlightedMemberId}
           onHighlightMember={highlightMember}
+          notificationSetting={getFamilyNotificationSetting(notifPrefs, selectedFamily.id)}
+          familyAlerts={selectedFamilyAlerts}
+          readNotifIds={readNotifIds}
+          browserPermission={browserPermission}
+          onUpdateNotificationSetting={(patch) =>
+            handleUpdateFamilyNotificationSetting(selectedFamily.id, selectedFamily.name, patch)
+          }
+          onRequestBrowserPermission={handleRequestBrowserPermission}
+          onSendTestNotification={() => handleSendTestNotification(selectedFamily)}
+          onMarkNotifRead={handleMarkNotifRead}
+          onMarkAllNotifRead={handleMarkAllNotifRead}
+          onNotifySuccess={(msg) => pushToast('success', msg)}
+          onNotifyError={(msg) => pushToast('error', msg)}
         />
       ) : (
         <HomeDashboard
@@ -785,10 +988,32 @@ export default function App() {
           }}
           onCustomizeFamily={(fam) => setCustomizeModal({ open: true, family: fam })}
           onAddFamily={() => setCustomizeModal({ open: true, family: null })}
+          notifPrefs={notifPrefs}
+          unreadNotificationsCount={unreadNotificationsCount}
+          enabledNotifFamiliesCount={enabledNotifFamiliesCount}
+          onOpenNotificationCenter={() => setNotifCenterOpen(true)}
         />
       )}
 
       {/* Modals */}
+      <NotificationCenterModal
+        open={notifCenterOpen}
+        families={db.families}
+        prefs={notifPrefs}
+        alerts={enabledNotifications}
+        readIds={readNotifIds}
+        browserPermission={browserPermission}
+        onRequestBrowserPermission={handleRequestBrowserPermission}
+        onSendTestNotification={() => handleSendTestNotification()}
+        onMarkRead={handleMarkNotifRead}
+        onMarkAllRead={handleMarkAllNotifRead}
+        onOpenFamily={(id) => {
+          setSelectedFamilyId(id);
+          window.scrollTo({ top: 0, behavior: 'instant' });
+        }}
+        onClose={() => setNotifCenterOpen(false)}
+      />
+
       {selectedFamily && (
         <AddMemberModal
           open={addMemberOpen}

@@ -110,3 +110,46 @@ export interface ToastMessage {
   type: 'success' | 'error' | 'info' | 'warning';
   message: string;
 }
+
+export type PdfPeriodMode = 'week' | 'month' | 'year' | 'custom' | 'all';
+
+export interface PdfExportOptions {
+  periodMode: PdfPeriodMode;
+  referenceDate: string; // YYYY-MM-DD used for 'week'
+  month: number; // 1..12 used for 'month'
+  year: number; // YYYY used for 'month' and 'year'
+  customStart: string; // YYYY-MM-DD
+  customEnd: string; // YYYY-MM-DD
+  includeAttendance: boolean;
+  includeDatabase: boolean;
+}
+
+export type AbsenceAlertThreshold = 7 | 14 | 21 | 30;
+
+export interface FamilyNotificationSetting {
+  enabled: boolean;
+  birthdaysEnabled: boolean;
+  birthdayDaysAhead: 0 | 3 | 7 | 14;
+  visitationEnabled: boolean;
+  absenceDaysThreshold: AbsenceAlertThreshold;
+  includeNeverAttended: boolean;
+}
+
+export type NotificationPreferencesMap = Record<string, FamilyNotificationSetting>;
+
+export interface AppNotificationItem {
+  id: string;
+  familyId: string;
+  familyName: string;
+  familyTheme: FamilyThemeKey;
+  memberId: string;
+  memberName: string;
+  phone: string;
+  kind: 'birthday' | 'visitation';
+  urgency: 'high' | 'medium' | 'normal';
+  title: string;
+  body: string;
+  badgeLabel: string;
+  dateKey: string;
+  whatsappMessage: string;
+}

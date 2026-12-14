@@ -3,6 +3,7 @@ import {
   Download,
   FileJson,
   FileSpreadsheet,
+  FileText,
   Phone,
   Plus,
   Trash2,
@@ -39,6 +40,7 @@ interface Props {
   onImportExcelFile: (file: File) => void;
   onExportExcel: () => void;
   onExportJson: () => void;
+  onOpenPdfExport: () => void;
 }
 
 const REGULARITY_META: Record<RegularityStatus, { label: string; cls: string }> = {
@@ -60,6 +62,7 @@ export const MainRosterTab: React.FC<Props> = ({
   onImportExcelFile,
   onExportExcel,
   onExportJson,
+  onOpenPdfExport,
 }) => {
   const fileInputRef = useRef<HTMLInputElement>(null);
   const palette = FAMILY_THEMES[family.theme] ?? FAMILY_THEMES.indigo;
@@ -119,6 +122,15 @@ export const MainRosterTab: React.FC<Props> = ({
           >
             <Upload className="w-3.5 h-3.5" />
             <span>استيراد Excel / CSV</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={onOpenPdfExport}
+            className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-rose-200 bg-rose-50 text-rose-800 hover:bg-rose-100 text-xs font-extrabold transition-colors whitespace-nowrap"
+          >
+            <FileText className="w-3.5 h-3.5 text-rose-700" />
+            <span>تصدير PDF</span>
           </button>
 
           <button

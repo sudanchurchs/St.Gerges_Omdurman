@@ -1,9 +1,12 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowRight,
+  Bell,
+  BellRing,
   CalendarDays,
   Check,
   Database,
+  FileText,
   HeartHandshake,
   Loader2,
   RefreshCw,
@@ -15,8 +18,10 @@ import {
   X,
 } from 'lucide-react';
 import type {
+  AppNotificationItem,
   AttendanceLog,
   FamilyConfig,
+  FamilyNotificationSetting,
   FontSizeScale,
   Member,
   SpiritualKey,
@@ -25,13 +30,16 @@ import type {
 } from '../types';
 import { normalizeArabic } from '../utils/arabic';
 import { computeBirthdays, hasLogOnDate } from '../utils/attendanceLogic';
+import type { BrowserNotifPermissionState } from '../utils/notifications';
 import { FAMILY_THEMES } from '../utils/themes';
 import { ArabicCalendar } from './ArabicCalendar';
 import { AttendanceSheetTab } from './AttendanceSheetTab';
 import { BirthdaysTab } from './BirthdaysTab';
+import { FamilyNotificationsModal } from './FamilyNotificationsModal';
 import { LogsDatabaseTab } from './LogsDatabaseTab';
 import { MainRosterTab } from './MainRosterTab';
 import { PatronVisual } from './PatronVisual';
+import { PdfExportModal } from './PdfExportModal';
 import { VisitationTab } from './VisitationTab';
 
 interface Props {
@@ -61,6 +69,17 @@ interface Props {
   onRestoreJsonFile: (file: File) => void;
   highlightedMemberId: string | null;
   onHighlightMember: (memberId: string) => void;
+  notificationSetting: FamilyNotificationSetting;
+  familyAlerts: AppNotificationItem[];
+  readNotifIds: Set<string>;
+  browserPermission: BrowserNotifPermissionState;
+  onUpdateNotificationSetting: (patch: Partial<FamilyNotificationSetting>) => void;
+  onRequestBrowserPermission: () => void;
+  onSendTestNotification: () => void;
+  onMarkNotifRead: (id: string) => void;
+  onMarkAllNotifRead: (ids: string[]) => void;
+  onNotifySuccess: (msg: string) => void;
+  onNotifyError: (msg: string) => void;
 }
 
 export const FamilyWorkspace: React.FC<Props> = ({
@@ -90,12 +109,30 @@ export const FamilyWorkspace: React.FC<Props> = ({
   onRestoreJsonFile,
   highlightedMemberId,
   onHighlightMember,
+  notificationSetting,
+  familyAlerts,
+  readNotifIds,
+  browserPermission,
+  onUpdateNotificationSetting,
+  onRequestBrowserPermission,
+  onSendTestNotification,
+  onMarkNotifRead,
+  onMarkAllNotifRead,
+  onNotifySuccess,
+  onNotifyError,
 }) => {
   const [activeTab, setActiveTab] = useState<WorkspaceTab>('roster');
   const [byDateSelection, setByDateSelection] = useState<string>(activeDate);
   const [searchQuery, setSearchQuery] = useState('');
   const [searchOpen, setSearchOpen] = useState(false);
+  const [pdfModalOpen, setPdfModalOpen] = useState(false);
+  const [notifModalOpen, setNotifModalOpen] = useState(false);
   const searchRef = useRef<HTMLDivElement>(null);
+
+  const unreadAlertsCount = useMemo(
+    () => familyAlerts.filter((a) => !readNotifIds.has(a.id)).length,
+    [familyAlerts, readNotifIds]
+  );
 
   const palette = FAMILY_THEMES[family.theme] ?? FAMILY_THEMES.indigo;
 
@@ -291,6 +328,37 @@ export const FamilyWorkspace: React.FC<Props> = ({
 
               <button
                 type="button"
+                onClick={() => setPdfModalOpen(true)}
+                className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-white text-stone-900 hover:bg-amber-50 text-xs font-extrabold transition-colors whitespace-nowrap shadow-xs"
+              >
+                <FileText className="w-3.5 h-3.5 text-rose-700" />
+                <span>تصدير PDF</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setNotifModalOpen(true)}
+                className={`relative inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-extrabold transition-colors whitespace-nowrap ${
+                  notificationSetting.enabled
+                    ? 'bg-emerald-500/25 border border-emerald-300/50 text-white hover:bg-emerald-500/35'
+                    : 'bg-white/15 hover:bg-white/25 text-white'
+                }`}
+              >
+                {notificationSetting.enabled ? (
+                  <BellRing className="w-3.5 h-3.5 text-emerald-200" />
+                ) : (
+                  <Bell className="w-3.5 h-3.5" />
+                )}
+                <span>{notificationSetting.enabled ? 'الإشعارات مفعّلة' : 'إشعارات الأسرة'}</span>
+                {notificationSetting.enabled && unreadAlertsCount > 0 && (
+                  <span className="px-1.5 py-0.5 rounded-md bg-amber-400 text-stone-950 text-[10px] font-black tabular-nums leading-none">
+                    {unreadAlertsCount}
+                  </span>
+                )}
+              </button>
+
+              <button
+                type="button"
                 onClick={onRefresh}
                 className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-white/15 hover:bg-white/25 text-white text-xs font-bold transition-colors whitespace-nowrap"
               >
@@ -434,6 +502,7 @@ export const FamilyWorkspace: React.FC<Props> = ({
             onImportExcelFile={onImportExcelFile}
             onExportExcel={onExportRosterExcel}
             onExportJson={onExportJson}
+            onOpenPdfExport={() => setPdfModalOpen(true)}
           />
         )}
 
@@ -487,6 +556,33 @@ export const FamilyWorkspace: React.FC<Props> = ({
           />
         )}
       </main>
+
+      <PdfExportModal
+        open={pdfModalOpen}
+        family={family}
+        members={familyMembers}
+        logs={familyLogs}
+        activeDate={activeDate}
+        todayIso={todayIso}
+        onClose={() => setPdfModalOpen(false)}
+        onSuccess={onNotifySuccess}
+        onError={onNotifyError}
+      />
+
+      <FamilyNotificationsModal
+        open={notifModalOpen}
+        family={family}
+        setting={notificationSetting}
+        alerts={familyAlerts}
+        readIds={readNotifIds}
+        browserPermission={browserPermission}
+        onUpdateSetting={onUpdateNotificationSetting}
+        onRequestBrowserPermission={onRequestBrowserPermission}
+        onSendTestNotification={onSendTestNotification}
+        onMarkRead={onMarkNotifRead}
+        onMarkAllRead={onMarkAllNotifRead}
+        onClose={() => setNotifModalOpen(false)}
+      />
     </div>
   );
 };

@@ -1,6 +1,8 @@
 import React, { useMemo, useState } from 'react';
 import {
   ArrowLeft,
+  Bell,
+  BellRing,
   Cloud,
   CloudOff,
   Plus,
@@ -16,8 +18,10 @@ import type {
   FontSizeScale,
   Member,
   MinistryStage,
+  NotificationPreferencesMap,
 } from '../types';
 import { formatArabicDateFull } from '../utils/arabic';
+import { getFamilyNotificationSetting } from '../utils/notifications';
 import { FAMILY_THEMES, STAGE_LABELS } from '../utils/themes';
 import { CHURCH_PATRON_IMAGE } from '../data/initialFamilies';
 import { PatronVisual } from './PatronVisual';
@@ -36,6 +40,10 @@ interface Props {
   onSelectFamily: (familyId: string) => void;
   onCustomizeFamily: (family: FamilyConfig) => void;
   onAddFamily: () => void;
+  notifPrefs: NotificationPreferencesMap;
+  unreadNotificationsCount: number;
+  enabledNotifFamiliesCount: number;
+  onOpenNotificationCenter: () => void;
 }
 
 export const HomeDashboard: React.FC<Props> = ({
@@ -52,6 +60,10 @@ export const HomeDashboard: React.FC<Props> = ({
   onSelectFamily,
   onCustomizeFamily,
   onAddFamily,
+  notifPrefs,
+  unreadNotificationsCount,
+  enabledNotifFamiliesCount,
+  onOpenNotificationCenter,
 }) => {
   const [stageFilter, setStageFilter] = useState<'all' | MinistryStage>('all');
 
@@ -176,6 +188,29 @@ export const HomeDashboard: React.FC<Props> = ({
                 );
               })}
             </div>
+
+            <button
+              type="button"
+              onClick={onOpenNotificationCenter}
+              aria-label="مركز إشعارات الأسر"
+              className={`relative inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border text-xs font-extrabold transition-colors whitespace-nowrap shrink-0 ${
+                enabledNotifFamiliesCount > 0
+                  ? 'border-amber-300 bg-amber-50 text-amber-950 hover:bg-amber-100'
+                  : 'border-stone-200 bg-white text-stone-700 hover:bg-stone-50'
+              }`}
+            >
+              {enabledNotifFamiliesCount > 0 ? (
+                <BellRing className="w-3.5 h-3.5 text-amber-700" />
+              ) : (
+                <Bell className="w-3.5 h-3.5 text-stone-500" />
+              )}
+              <span className="hidden sm:inline">الإشعارات</span>
+              {unreadNotificationsCount > 0 && (
+                <span className="px-1.5 py-0.5 rounded-md bg-rose-600 text-white text-[10px] font-black tabular-nums leading-none">
+                  {unreadNotificationsCount}
+                </span>
+              )}
+            </button>
 
             <button
               type="button"
@@ -382,9 +417,20 @@ export const HomeDashboard: React.FC<Props> = ({
 
                   {/* Clean Metadata Footer + Action */}
                   <div className="pt-3 border-t border-stone-100 flex items-center justify-between gap-3">
-                    <div className="text-xs text-stone-500 font-medium truncate">
-                      {family.hasSpiritualMeans ? 'حضور + 4 وسائط روحية' : 'سجل حضور وافتقاد'}
-                      {family.hasBirthday ? ' · أعياد ميلاد' : ''}
+                    <div className="text-xs text-stone-500 font-medium truncate flex items-center gap-1.5">
+                      <span className="truncate">
+                        {family.hasSpiritualMeans ? 'حضور + 4 وسائط روحية' : 'سجل حضور وافتقاد'}
+                        {family.hasBirthday ? ' · أعياد ميلاد' : ''}
+                      </span>
+                      {getFamilyNotificationSetting(notifPrefs, family.id).enabled && (
+                        <span
+                          title="إشعارات هذه الأسرة مفعّلة"
+                          className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md bg-emerald-50 border border-emerald-200 text-emerald-800 text-[10px] font-bold shrink-0"
+                        >
+                          <BellRing className="w-2.5 h-2.5" />
+                          <span>إشعارات</span>
+                        </span>
+                      )}
                     </div>
 
                     <button
