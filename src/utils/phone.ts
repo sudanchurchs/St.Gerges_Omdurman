@@ -129,3 +129,8 @@ export function buildBirthdayWhatsAppMessage(memberName: string, familyName: str
   const firstName = memberName.trim().split(/\s+/)[0] || memberName.trim();
   return `كل سنة وأنت طيب يا ${firstName} 🎉🎂\nتتمنى لك ${familyName} بكنيسة الشهيد العظيم مارجرجس بأمدرمان عاماً جديداً مليئاً بالنعمة والفرح والبركة ✝️🙏`;
 }
+
+export function buildDelayedBirthdayWhatsAppMessage(memberName: string, familyName: string): string {
+  const firstName = memberName.trim().split(/\s+/)[0] || memberName.trim();
+  return `كل سنة وأنت طيب يا ${firstName} 🎉🎂 (ولو متأخرة شوية!)\nتتمنى لك ${familyName} بكنيسة الشهيد العظيم مارجرجس بأمدرمان عاماً سعيداً مليئاً بالنعمة والفرح والبركة ✝️🙏`;
+}

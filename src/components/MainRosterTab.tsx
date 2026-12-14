@@ -25,6 +25,7 @@ import {
 } from '../utils/attendanceLogic';
 import { buildWhatsAppUrl, formatPhoneForContacts } from '../utils/phone';
 import { FAMILY_THEMES } from '../utils/themes';
+import { BirthdayFastInput } from './BirthdayFastInput';
 import { WhatsAppIcon } from './WhatsAppIcon';
 
 interface Props {
@@ -203,7 +204,7 @@ export const MainRosterTab: React.FC<Props> = ({
                   <th scope="col" className="min-w-[164px] px-2.5 py-3 text-right text-xs font-bold">
                     رقم التليفون
                   </th>
-                  <th scope="col" className="min-w-[122px] px-2 py-3 text-center text-xs font-bold">
+                  <th scope="col" className="min-w-[144px] px-2 py-3 text-center text-xs font-bold">
                     تاريخ الميلاد
                   </th>
                   {family.hasAddress && (
@@ -320,17 +321,15 @@ export const MainRosterTab: React.FC<Props> = ({
                         </div>
                       </td>
 
-                      {/* Dedicated Optional Birthday Column (Universal across all families) */}
+                      {/* Dedicated Optional Birthday Column (Universal across all families — Fast Auto-Format + Quick Popover) */}
                       <td className="px-2 py-2">
-                        <input
-                          type="text"
-                          dir="ltr"
-                          aria-label={`تاريخ ميلاد ${member.name}`}
-                          title="اختياري — مثال: 15/05/2010 أو 15/05"
+                        <BirthdayFastInput
                           value={member.birthday}
-                          placeholder="DD/MM/YYYY"
-                          onChange={(e) => onUpdateMember(member.id, { birthday: e.target.value })}
-                          className="w-full min-w-[106px] bg-transparent px-2 py-1.5 rounded-lg text-center font-mono-num text-xs text-stone-700 border border-transparent hover:border-stone-200 focus:border-amber-500 focus:bg-white focus:outline-none"
+                          onChange={(nextVal) => onUpdateMember(member.id, { birthday: nextVal })}
+                          stageGroup={family.stageGroup}
+                          memberName={member.name}
+                          ariaLabel={`تاريخ ميلاد ${member.name}`}
+                          variant="table"
                         />
                       </td>
 

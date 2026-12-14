@@ -173,7 +173,7 @@ export interface ParsedBirthday {
  * Parses birthday strings in DD/MM/YYYY, D/M/YYYY, YYYY-MM-DD, or DD-MM-YYYY formats.
  */
 export function parseBirthdayString(raw: string): ParsedBirthday | null {
-  const s = toWesternDigits((raw || '').trim());
+  const s = toWesternDigits((raw || '').trim()).replace(/[\/\-.]+$/, '');
   if (!s) return null;
 
   // YYYY-MM-DD or YYYY/MM/DD
@@ -207,8 +207,17 @@ export function parseBirthdayString(raw: string): ParsedBirthday | null {
 export interface BirthdayEntry {
   member: Member;
   parsed: ParsedBirthday;
-  daysUntil: number; // 0 = today
-  turningAge: number | null;
+  daysUntil: number; // 0 = today, 1..365 = days until next birthday
+  turningAge: number | null; // age turning on today or next birthday
+  daysSince: number; // 0 = today, 1..365 = days since most recent birthday
+  completedAge: number | null; // age completed on today or most recent birthday
+}
+
+export interface BirthdayWindows {
+  today: BirthdayEntry[];
+  pastWeek: BirthdayEntry[];
+  nextWeek: BirthdayEntry[];
+  upcoming30Days: BirthdayEntry[];
 }
 
 export function computeBirthdays(members: Member[], todayIso: string): BirthdayEntry[] {
@@ -222,6 +231,7 @@ export function computeBirthdays(members: Member[], todayIso: string): BirthdayE
     const parsed = parseBirthdayString(member.birthday);
     if (!parsed) continue;
 
+    // Forward: today or next upcoming birthday
     let nextYear = today.year;
     let nextMs = Date.UTC(nextYear, parsed.month - 1, parsed.day);
     if (nextMs < todayMs) {
@@ -229,18 +239,54 @@ export function computeBirthdays(members: Member[], todayIso: string): BirthdayE
       nextMs = Date.UTC(nextYear, parsed.month - 1, parsed.day);
     }
     const daysUntil = Math.round((nextMs - todayMs) / 86_400_000);
-    const turningAge = parsed.year ? nextYear - parsed.year : null;
+    const turningAge = parsed.year !== null ? nextYear - parsed.year : null;
+
+    // Backward: today or most recent past birthday (handles Dec/Jan year wrap cleanly)
+    let prevYear = today.year;
+    let prevMs = Date.UTC(prevYear, parsed.month - 1, parsed.day);
+    if (prevMs > todayMs) {
+      prevYear -= 1;
+      prevMs = Date.UTC(prevYear, parsed.month - 1, parsed.day);
+    }
+    const daysSince = Math.round((todayMs - prevMs) / 86_400_000);
+    const completedAge = parsed.year !== null ? prevYear - parsed.year : null;
 
     entries.push({
       member,
       parsed,
       daysUntil,
       turningAge,
+      daysSince,
+      completedAge,
     });
   }
 
   entries.sort((a, b) => a.daysUntil - b.daysUntil || a.member.name.localeCompare(b.member.name, 'ar'));
   return entries;
+}
+
+/**
+ * Partitions computed birthdays into Today, Past Week (1..7 days ago),
+ * Next Week (1..7 days ahead), and Upcoming 30 Days.
+ */
+export function partitionBirthdaysByWindow(entries: BirthdayEntry[]): BirthdayWindows {
+  const today = entries
+    .filter((b) => b.daysUntil === 0)
+    .sort((a, b) => a.member.name.localeCompare(b.member.name, 'ar'));
+
+  const pastWeek = entries
+    .filter((b) => b.daysSince >= 1 && b.daysSince <= 7)
+    .sort((a, b) => a.daysSince - b.daysSince || a.member.name.localeCompare(b.member.name, 'ar'));
+
+  const nextWeek = entries
+    .filter((b) => b.daysUntil >= 1 && b.daysUntil <= 7)
+    .sort((a, b) => a.daysUntil - b.daysUntil || a.member.name.localeCompare(b.member.name, 'ar'));
+
+  const upcoming30Days = entries
+    .filter((b) => b.daysUntil >= 1 && b.daysUntil <= 30)
+    .sort((a, b) => a.daysUntil - b.daysUntil || a.member.name.localeCompare(b.member.name, 'ar'));
+
+  return { today, pastWeek, nextWeek, upcoming30Days };
 }
 
 /**

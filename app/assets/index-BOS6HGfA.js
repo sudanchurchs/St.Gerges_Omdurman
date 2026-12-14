@@ -12794,7 +12794,7 @@ function getAbsentMembers(members, logs, referenceDate, filter) {
 * Parses birthday strings in DD/MM/YYYY, D/M/YYYY, YYYY-MM-DD, or DD-MM-YYYY formats.
 */
 function parseBirthdayString(raw) {
-	const s = toWesternDigits$1((raw || "").trim());
+	const s = toWesternDigits$1((raw || "").trim()).replace(/[\/\-.]+$/, "");
 	if (!s) return null;
 	const isoMatch = /^(\d{4})[\/\-.](\d{1,2})[\/\-.](\d{1,2})$/.exec(s);
 	if (isoMatch) {
@@ -12836,16 +12836,38 @@ function computeBirthdays(members, todayIso) {
 			nextMs = Date.UTC(nextYear, parsed.month - 1, parsed.day);
 		}
 		const daysUntil = Math.round((nextMs - todayMs) / 864e5);
-		const turningAge = parsed.year ? nextYear - parsed.year : null;
+		const turningAge = parsed.year !== null ? nextYear - parsed.year : null;
+		let prevYear = today.year;
+		let prevMs = Date.UTC(prevYear, parsed.month - 1, parsed.day);
+		if (prevMs > todayMs) {
+			prevYear -= 1;
+			prevMs = Date.UTC(prevYear, parsed.month - 1, parsed.day);
+		}
+		const daysSince = Math.round((todayMs - prevMs) / 864e5);
+		const completedAge = parsed.year !== null ? prevYear - parsed.year : null;
 		entries.push({
 			member,
 			parsed,
 			daysUntil,
-			turningAge
+			turningAge,
+			daysSince,
+			completedAge
 		});
 	}
 	entries.sort((a, b) => a.daysUntil - b.daysUntil || a.member.name.localeCompare(b.member.name, "ar"));
 	return entries;
+}
+/**
+* Partitions computed birthdays into Today, Past Week (1..7 days ago),
+* Next Week (1..7 days ahead), and Upcoming 30 Days.
+*/
+function partitionBirthdaysByWindow(entries) {
+	return {
+		today: entries.filter((b) => b.daysUntil === 0).sort((a, b) => a.member.name.localeCompare(b.member.name, "ar")),
+		pastWeek: entries.filter((b) => b.daysSince >= 1 && b.daysSince <= 7).sort((a, b) => a.daysSince - b.daysSince || a.member.name.localeCompare(b.member.name, "ar")),
+		nextWeek: entries.filter((b) => b.daysUntil >= 1 && b.daysUntil <= 7).sort((a, b) => a.daysUntil - b.daysUntil || a.member.name.localeCompare(b.member.name, "ar")),
+		upcoming30Days: entries.filter((b) => b.daysUntil >= 1 && b.daysUntil <= 30).sort((a, b) => a.daysUntil - b.daysUntil || a.member.name.localeCompare(b.member.name, "ar"))
+	};
 }
 /**
 * Merges remote and local records while respecting Tombstones so deleted members/logs
@@ -40279,10 +40301,10 @@ function computeFamilyNotifications(family, familyMembers, familyLogs, todayIso,
 				const dt = new Date(Date.UTC(todayParsed.year, todayParsed.month - 1, todayParsed.day + b.daysUntil));
 				return toIsoDate(dt.getUTCFullYear(), dt.getUTCMonth() + 1, dt.getUTCDate());
 			})();
-			const title = isToday ? `عيد ميلاد اليوم: ${b.member.name}` : `عيد ميلاد قريب: ${b.member.name}`;
+			const title = isToday ? `الليلة عيد ميلاد ${b.member.name} 🎂` : `عيد ميلاد قريب: ${b.member.name}`;
 			const badgeLabel = isToday ? "اليوم 🎂" : b.daysUntil === 1 ? "غداً 🎂" : `بعد ${b.daysUntil} أيام`;
-			const agePart = b.turningAge !== null ? ` (يتم ${b.turningAge} سنة)` : "";
-			const body = isToday ? `اليوم عيد ميلاد ${b.member.name} في ${family.name}${agePart}. تذكر تهنئته!` : `عيد ميلاد ${b.member.name} في ${family.name} يوم ${formatArabicDateShort(nextBirthdayIso)}${agePart}.`;
+			const agePart = b.turningAge !== null ? isToday ? ` — يُتم اليوم ${b.turningAge} عاماً` : ` — سيُتم ${b.turningAge} عاماً` : "";
+			const body = isToday ? `الليلة عيد ميلاد ${b.member.name} في ${family.name}${agePart}. تواصل معه لتهنئته!` : `عيد ميلاد ${b.member.name} في ${family.name} يوم ${formatArabicDateShort(nextBirthdayIso)}${agePart}.`;
 			items.push({
 				id: `bday:${family.id}:${b.member.id}:${nextBirthdayIso}`,
 				familyId: family.id,
@@ -40372,6 +40394,56 @@ function computeEnabledNotifications(families, members, logs, todayIso, prefs) {
 		if (urgencyRank[a.urgency] !== urgencyRank[b.urgency]) return urgencyRank[a.urgency] - urgencyRank[b.urgency];
 		if (a.kind !== b.kind) return a.kind === "birthday" ? -1 : 1;
 		return a.familyName.localeCompare(b.familyName, "ar");
+	});
+}
+/**
+* Computes automatic daily birthday alerts for EVERY member whose birthday is TODAY
+* across ALL families, so servants are notified automatically each day someone celebrates.
+*/
+function computeDailyTodayBirthdayAlerts(families, members, todayIso) {
+	const familyById = new Map(families.map((f) => [f.id, f]));
+	const birthdays = computeBirthdays(members, todayIso).filter((b) => b.daysUntil === 0);
+	const alerts = [];
+	for (const b of birthdays) {
+		const family = familyById.get(b.member.familyId);
+		if (!family) continue;
+		const agePart = b.turningAge !== null ? ` — يُتم اليوم ${b.turningAge} عاماً` : "";
+		alerts.push({
+			id: `bday:${family.id}:${b.member.id}:${todayIso}`,
+			familyId: family.id,
+			familyName: family.name,
+			familyTheme: family.theme,
+			memberId: b.member.id,
+			memberName: b.member.name,
+			phone: b.member.phone,
+			kind: "birthday",
+			urgency: "high",
+			title: `الليلة عيد ميلاد ${b.member.name} 🎂`,
+			body: `الليلة عيد ميلاد ${b.member.name} في ${family.name}${agePart}. تواصل معه الآن لتهنئته!`,
+			badgeLabel: "اليوم 🎂",
+			dateKey: todayIso,
+			whatsappMessage: `كل سنة وأنت طيب يا ${b.member.name} 🎂🎉 نتمنى لك عاماً مباركاً مليئاً بالفرح والنعمة — خدام ${family.name} بكنيسة الشهيد العظيم مارجرجس بأم درمان.`
+		});
+	}
+	return alerts.sort((a, b) => a.familyName.localeCompare(b.familyName, "ar") || a.memberName.localeCompare(b.memberName, "ar"));
+}
+/**
+* Merges two notification lists cleanly without duplicates (by `id`), sorting
+* high-urgency & birthday notifications first.
+*/
+function mergeNotificationLists(primary, secondary) {
+	const map = /* @__PURE__ */ new Map();
+	for (const item of primary) map.set(item.id, item);
+	for (const item of secondary) if (!map.has(item.id)) map.set(item.id, item);
+	const urgencyRank = {
+		high: 0,
+		medium: 1,
+		normal: 2
+	};
+	return Array.from(map.values()).sort((a, b) => {
+		if (urgencyRank[a.urgency] !== urgencyRank[b.urgency]) return urgencyRank[a.urgency] - urgencyRank[b.urgency];
+		if (a.kind !== b.kind) return a.kind === "birthday" ? -1 : 1;
+		return a.familyName.localeCompare(b.familyName, "ar") || a.memberName.localeCompare(b.memberName, "ar");
 	});
 }
 function loadNotificationPrefs() {
@@ -40677,6 +40749,40 @@ var Cake = createLucideIcon("cake", [
 	["path", {
 		d: "M17 4h.01",
 		key: "1upcoc"
+	}]
+]);
+/**
+* @license lucide-react v0.546.0 - ISC
+*
+* This source code is licensed under the ISC license.
+* See the LICENSE file in the root directory of this source tree.
+*/
+var CalendarClock = createLucideIcon("calendar-clock", [
+	["path", {
+		d: "M16 14v2.2l1.6 1",
+		key: "fo4ql5"
+	}],
+	["path", {
+		d: "M16 2v4",
+		key: "4m81vk"
+	}],
+	["path", {
+		d: "M21 7.5V6a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h3.5",
+		key: "1osxxc"
+	}],
+	["path", {
+		d: "M3 10h5",
+		key: "r794hk"
+	}],
+	["path", {
+		d: "M8 2v4",
+		key: "1cmpym"
+	}],
+	["circle", {
+		cx: "16",
+		cy: "16",
+		r: "6",
+		key: "qoo3c4"
 	}]
 ]);
 /**
@@ -41115,6 +41221,26 @@ var HeartHandshake = createLucideIcon("heart-handshake", [["path", {
 	d: "M19.414 14.414C21 12.828 22 11.5 22 9.5a5.5 5.5 0 0 0-9.591-3.676.6.6 0 0 1-.818.001A5.5 5.5 0 0 0 2 9.5c0 2.3 1.5 4 3 5.5l5.535 5.362a2 2 0 0 0 2.879.052 2.12 2.12 0 0 0-.004-3 2.124 2.124 0 1 0 3-3 2.124 2.124 0 0 0 3.004 0 2 2 0 0 0 0-2.828l-1.881-1.882a2.41 2.41 0 0 0-3.409 0l-1.71 1.71a2 2 0 0 1-2.828 0 2 2 0 0 1 0-2.828l2.823-2.762",
 	key: "17lmqv"
 }]]);
+/**
+* @license lucide-react v0.546.0 - ISC
+*
+* This source code is licensed under the ISC license.
+* See the LICENSE file in the root directory of this source tree.
+*/
+var History = createLucideIcon("history", [
+	["path", {
+		d: "M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8",
+		key: "1357e3"
+	}],
+	["path", {
+		d: "M3 3v5h5",
+		key: "1xhq8a"
+	}],
+	["path", {
+		d: "M12 7v5l4 2",
+		key: "1fdv2h"
+	}]
+]);
 /**
 * @license lucide-react v0.546.0 - ISC
 *
@@ -41709,6 +41835,9 @@ function buildVisitationWhatsAppMessage(memberName, familyName) {
 function buildBirthdayWhatsAppMessage(memberName, familyName) {
 	return `كل سنة وأنت طيب يا ${memberName.trim().split(/\s+/)[0] || memberName.trim()} 🎉🎂\nتتمنى لك ${familyName} بكنيسة الشهيد العظيم مارجرجس بأمدرمان عاماً جديداً مليئاً بالنعمة والفرح والبركة ✝️🙏`;
 }
+function buildDelayedBirthdayWhatsAppMessage(memberName, familyName) {
+	return `كل سنة وأنت طيب يا ${memberName.trim().split(/\s+/)[0] || memberName.trim()} 🎉🎂 (ولو متأخرة شوية!)\nتتمنى لك ${familyName} بكنيسة الشهيد العظيم مارجرجس بأمدرمان عاماً سعيداً مليئاً بالنعمة والفرح والبركة ✝️🙏`;
+}
 // src/utils/themes.ts
 var FAMILY_THEMES = {
 	sky: {
@@ -41849,6 +41978,159 @@ var STAGE_LABELS = {
 	youth_school: "إعدادي وثانوي",
 	university_meetings: "الشباب ودراسة الكتاب"
 };
+// src/utils/birthdayInput.ts
+var import_react_dom = require_react_dom();
+/**
+* Returns the exact number of calendar days for a given month (1..12) and optional year.
+* When year is null (day/month-only birthday), February allows 29 days.
+*/
+function getDaysInMonth(month, year) {
+	if (month < 1 || month > 12) return 31;
+	if (month === 2) {
+		if (year === null) return 29;
+		return year % 4 === 0 && year % 100 !== 0 || year % 400 === 0 ? 29 : 28;
+	}
+	if (month === 4 || month === 6 || month === 9 || month === 11) return 30;
+	return 31;
+}
+/**
+* Smart live auto-slash formatter for ultra-fast keyboard birthday entry:
+* - Converts Eastern Arabic numerals (٠-٩) to Western digits (0-9)
+* - Fully accepts single-digit months (1..9 without leading 0) AND two-digit months (01..12):
+*   * Typing "15/5/2010", "1552010", or "15" -> "5" -> "2010" formats cleanly to "15/5/2010"
+*   * Typing "5/6/2011" or "5" -> "6" -> "2011" formats cleanly to "5/6/2011"
+*   * Typing "15/1/2010", "15/05/2010", or "15052010" all work cleanly
+* - Collapses accidental duplicate slashes ("//") when a user also presses "/" manually
+* - Backspace over a slash never traps the cursor
+*/
+function formatBirthdayTyping(nextRaw, prevValue) {
+	const western = toWesternDigits$1(nextRaw || "").replace(/[\-.]/g, "/");
+	const prevWestern = toWesternDigits$1(prevValue || "").replace(/[\-.]/g, "/");
+	const isDeleting = western.length < prevWestern.length;
+	const cleaned = western.replace(/[^\d/]/g, "").replace(/\/{2,}/g, "/").replace(/^\/+/, "");
+	if (!cleaned) return "";
+	if (cleaned.includes("/")) {
+		const rawParts = cleaned.split("/");
+		const dPart = (rawParts[0] ?? "").slice(0, 2);
+		const mPart = (rawParts[1] ?? "").slice(0, 2);
+		const yPart = (rawParts[2] ?? "").slice(0, 4);
+		if (rawParts.length === 2) {
+			if (!mPart) return `${dPart}/`;
+			if (mPart.length === 2 && Number(mPart) > 12) return `${dPart}/${mPart[0]}/${mPart[1]}`;
+			if (!isDeleting) {
+				if (mPart.length === 1 && Number(mPart) >= 2 && Number(mPart) <= 9) return `${dPart}/${mPart}/`;
+				if (mPart.length === 2) return `${dPart}/${mPart}/`;
+			}
+			return `${dPart}/${mPart}`;
+		}
+		return `${dPart}/${mPart}/${yPart}`;
+	}
+	const digits = cleaned.slice(0, 8);
+	if (digits.length === 1) {
+		if (!isDeleting && Number(digits) >= 4) return `${digits}/`;
+		return digits;
+	}
+	let dayLen = 2;
+	if (Number(digits[0]) >= 4 || Number(digits.slice(0, 2)) > 31) dayLen = 1;
+	const d = digits.slice(0, dayLen);
+	const rest = digits.slice(dayLen);
+	if (!rest) {
+		if (!isDeleting && dayLen === 2) return `${d}/`;
+		return d;
+	}
+	let monthLen = 1;
+	if (rest.length === 1) {
+		if (!isDeleting && Number(rest) >= 2 && Number(rest) <= 9) return `${d}/${rest}/`;
+		return `${d}/${rest}`;
+	}
+	const firstM = Number(rest[0]);
+	const twoM = Number(rest.slice(0, 2));
+	if (firstM >= 2 && firstM <= 9) monthLen = 1;
+	else if (firstM === 0 && twoM >= 1 && twoM <= 9) monthLen = 2;
+	else if (firstM === 1) {
+		const tailIfSingle = rest.slice(1);
+		const tailYear = Number(tailIfSingle);
+		if (rest.length === 5 && tailIfSingle.length === 4 && tailYear >= 1900 && tailYear <= 2100) monthLen = 1;
+		else if (twoM >= 10 && twoM <= 12) monthLen = 2;
+		else monthLen = 1;
+	}
+	const m = rest.slice(0, monthLen);
+	const y = rest.slice(monthLen, monthLen + 4);
+	if (!y) {
+		if (!isDeleting && (monthLen === 2 || monthLen === 1 && Number(m) >= 2)) return `${d}/${m}/`;
+		return `${d}/${m}`;
+	}
+	return `${d}/${m}/${y}`;
+}
+/**
+* Composes a clean D/M/YYYY (or D/M when year is null) string from numeric parts
+* without forcing leading zeros on single-digit days or months (1..9).
+*/
+function composeBirthdayValue(day, month, year) {
+	if (!day || !month || month < 1 || month > 12) return "";
+	const safeYear = year !== null && Number.isFinite(year) && year >= 1900 && year <= 2100 ? Math.floor(year) : null;
+	const maxDay = getDaysInMonth(month, safeYear);
+	const dStr = String(Math.min(Math.max(1, Math.floor(day)), maxDay));
+	const mStr = String(Math.floor(month));
+	if (safeYear !== null) return `${dStr}/${mStr}/${safeYear}`;
+	return `${dStr}/${mStr}`;
+}
+/**
+* Formats a human-readable Arabic preview of the selected birthday, e.g. "15 مايو 2010" or "15 مايو".
+*/
+function formatBirthdayArabicPreview(day, month, year) {
+	if (!day || !month || month < 1 || month > 12) return "";
+	const safeYear = year !== null && Number.isFinite(year) && year >= 1900 && year <= 2100 ? Math.floor(year) : null;
+	const maxDay = getDaysInMonth(month, safeYear);
+	const safeDay = Math.min(Math.max(1, Math.floor(day)), maxDay);
+	const monthName = ARABIC_MONTHS[month - 1];
+	return safeYear ? `${safeDay} ${monthName} ${safeYear}` : `${safeDay} ${monthName}`;
+}
+/**
+* Full descending list of selectable birth years (from currentYear down to 1935).
+*/
+function buildBirthdayYearOptions(currentYear = (/* @__PURE__ */ new Date()).getFullYear()) {
+	const top = Math.max(2026, currentYear);
+	const years = [];
+	for (let y = top; y >= 1935; y--) years.push(y);
+	return years;
+}
+/**
+* One-tap suggested birth years tailored to each family's ministry stage so servants
+* never have to scroll through decades of calendar months.
+*/
+function getSuggestedBirthYears(stageGroup = "elementary", currentYear = (/* @__PURE__ */ new Date()).getFullYear()) {
+	switch (stageGroup) {
+		case "elementary": return [
+			currentYear - 5,
+			currentYear - 6,
+			currentYear - 7,
+			currentYear - 8,
+			currentYear - 9,
+			currentYear - 10,
+			currentYear - 11,
+			currentYear - 12
+		];
+		case "youth_school": return [
+			currentYear - 12,
+			currentYear - 13,
+			currentYear - 14,
+			currentYear - 15,
+			currentYear - 16,
+			currentYear - 17,
+			currentYear - 18
+		];
+		case "university_meetings": return [
+			currentYear - 19,
+			currentYear - 20,
+			currentYear - 22,
+			currentYear - 24,
+			currentYear - 26,
+			currentYear - 30,
+			currentYear - 35
+		];
+	}
+}
 // node_modules/react/cjs/react-jsx-runtime.production.js
 /**
 * @license React
@@ -41883,10 +42165,379 @@ var require_react_jsx_runtime_production = /* @__PURE__ */ __commonJSMin(((expor
 	exports.jsx = jsxProd;
 	exports.jsxs = jsxProd;
 }));
-// src/components/WhatsAppIcon.tsx
+// src/components/BirthdayFastInput.tsx
 var import_jsx_runtime = (/* @__PURE__ */ __commonJSMin(((exports, module) => {
 	module.exports = require_react_jsx_runtime_production();
 })))();
+var BirthdayFastInput = ({ value, onChange, stageGroup = "elementary", memberName, inputId, ariaLabel, variant = "table" }) => {
+	const [open, setOpen] = (0, import_react.useState)(false);
+	const [dayText, setDayText] = (0, import_react.useState)("");
+	const [monthText, setMonthText] = (0, import_react.useState)("");
+	const [yearText, setYearText] = (0, import_react.useState)("");
+	const [popoverStyle, setPopoverStyle] = (0, import_react.useState)({});
+	const anchorRef = (0, import_react.useRef)(null);
+	const popoverRef = (0, import_react.useRef)(null);
+	const dayInputRef = (0, import_react.useRef)(null);
+	const monthInputRef = (0, import_react.useRef)(null);
+	const yearInputRef = (0, import_react.useRef)(null);
+	const currentYear = (/* @__PURE__ */ new Date()).getFullYear();
+	const yearOptions = (0, import_react.useMemo)(() => buildBirthdayYearOptions(currentYear), [currentYear]);
+	const suggestedYears = (0, import_react.useMemo)(() => getSuggestedBirthYears(stageGroup, currentYear), [stageGroup, currentYear]);
+	const openPopover = () => {
+		const parsed = parseBirthdayString(value);
+		if (parsed) {
+			setDayText(String(parsed.day));
+			setMonthText(String(parsed.month));
+			setYearText(parsed.year ? String(parsed.year) : "");
+		} else {
+			setDayText("");
+			setMonthText("");
+			setYearText("");
+		}
+		setOpen(true);
+	};
+	(0, import_react.useEffect)(() => {
+		if (!open) return;
+		const updatePosition = () => {
+			const anchor = anchorRef.current;
+			if (!anchor) return;
+			const rect = anchor.getBoundingClientRect();
+			const popRect = popoverRef.current?.getBoundingClientRect();
+			const popWidth = popRect?.width ? Math.ceil(popRect.width) : Math.min(340, window.innerWidth - 16);
+			const popHeight = Math.min(popRect?.height ? Math.ceil(popRect.height) : 410, window.innerHeight - 24);
+			const spaceBelow = window.innerHeight - rect.bottom;
+			const rawTop = spaceBelow < popHeight + 16 && rect.top > spaceBelow ? rect.top - popHeight - 8 : rect.bottom + 8;
+			const top = Math.max(12, Math.min(rawTop, window.innerHeight - popHeight - 12));
+			const desiredLeft = rect.left + rect.width / 2 - popWidth / 2;
+			const left = Math.max(8, Math.min(desiredLeft, window.innerWidth - popWidth - 8));
+			setPopoverStyle({
+				position: "fixed",
+				top: `${top}px`,
+				left: `${left}px`,
+				maxHeight: "calc(100vh - 24px)",
+				zIndex: 80
+			});
+		};
+		updatePosition();
+		const rafId = window.requestAnimationFrame(updatePosition);
+		window.addEventListener("resize", updatePosition);
+		window.addEventListener("scroll", updatePosition, true);
+		const timer = window.setTimeout(() => {
+			dayInputRef.current?.focus();
+			dayInputRef.current?.select();
+		}, 20);
+		return () => {
+			window.cancelAnimationFrame(rafId);
+			window.clearTimeout(timer);
+			window.removeEventListener("resize", updatePosition);
+			window.removeEventListener("scroll", updatePosition, true);
+		};
+	}, [open]);
+	(0, import_react.useEffect)(() => {
+		if (!open) return;
+		const onKeyDown = (e) => {
+			if (e.key === "Escape") {
+				e.stopPropagation();
+				setOpen(false);
+			}
+		};
+		const onPointerDown = (e) => {
+			const target = e.target;
+			if (popoverRef.current && !popoverRef.current.contains(target) && anchorRef.current && !anchorRef.current.contains(target)) setOpen(false);
+		};
+		document.addEventListener("keydown", onKeyDown);
+		document.addEventListener("mousedown", onPointerDown);
+		return () => {
+			document.removeEventListener("keydown", onKeyDown);
+			document.removeEventListener("mousedown", onPointerDown);
+		};
+	}, [open]);
+	const parsedDay = dayText ? Number(dayText) : null;
+	const parsedMonth = monthText ? Number(monthText) : null;
+	const parsedYear = yearText.length === 4 ? Number(yearText) : null;
+	const validMonth = parsedMonth && parsedMonth >= 1 && parsedMonth <= 12 ? parsedMonth : null;
+	const maxDayForMonth = validMonth ? getDaysInMonth(validMonth, parsedYear) : 31;
+	const validDay = parsedDay && parsedDay >= 1 && parsedDay <= maxDayForMonth ? parsedDay : null;
+	const validYear = parsedYear && parsedYear >= 1900 && parsedYear <= 2100 ? parsedYear : null;
+	const hasPartialInvalidYear = yearText.length > 0 && yearText.length < 4;
+	const canApply = validDay !== null && validMonth !== null && !hasPartialInvalidYear;
+	const arabicPreview = canApply ? formatBirthdayArabicPreview(validDay, validMonth, validYear) : "";
+	const applySelection = () => {
+		if (!canApply) return;
+		const formatted = composeBirthdayValue(validDay, validMonth, validYear);
+		if (formatted) {
+			onChange(formatted);
+			setOpen(false);
+		}
+	};
+	const handleClear = () => {
+		setDayText("");
+		setMonthText("");
+		setYearText("");
+		onChange("");
+		setOpen(false);
+	};
+	const handleDirectInputChange = (e) => {
+		onChange(formatBirthdayTyping(e.target.value, value));
+	};
+	const handleDayInput = (raw) => {
+		const western = toWesternDigits$1(raw);
+		const hitSeparator = /[\/\-\s.]/.test(western);
+		const digits = western.replace(/\D/g, "").slice(0, 2);
+		setDayText(digits);
+		const num = Number(digits);
+		if (digits.length === 2 || digits.length === 1 && num >= 4 || hitSeparator && digits.length >= 1) {
+			monthInputRef.current?.focus();
+			monthInputRef.current?.select();
+		}
+	};
+	const handleMonthInput = (raw) => {
+		const western = toWesternDigits$1(raw);
+		const hitSeparator = /[\/\-\s.]/.test(western);
+		const digits = western.replace(/\D/g, "").slice(0, 2);
+		if (digits.length === 2 && Number(digits) > 12) {
+			setMonthText(digits[0]);
+			setYearText((prev) => prev ? prev : digits[1]);
+			yearInputRef.current?.focus();
+			return;
+		}
+		setMonthText(digits);
+		const num = Number(digits);
+		if (digits.length === 2 || digits.length === 1 && num >= 2 && num <= 9 || hitSeparator && digits.length >= 1) {
+			yearInputRef.current?.focus();
+			yearInputRef.current?.select();
+		}
+	};
+	const handleYearInput = (raw) => {
+		const digits = toWesternDigits$1(raw).replace(/\D/g, "").slice(0, 4);
+		setYearText(digits);
+	};
+	const handlePopoverKeyDown = (e) => {
+		if (e.key === "Enter" && canApply) {
+			e.preventDefault();
+			applySelection();
+		}
+	};
+	const isModal = variant === "modal";
+	return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+		ref: anchorRef,
+		className: "relative flex items-center gap-1",
+		children: [
+			/* @__PURE__ */ (0, import_jsx_runtime.jsx)("input", {
+				id: inputId,
+				type: "text",
+				inputMode: "numeric",
+				dir: "ltr",
+				"aria-label": ariaLabel,
+				title: "اكتب التاريخ مباشرة (مثال: 15/5/2010 أو 1552010) أو اضغط أيقونة القائمة السريعة",
+				value,
+				placeholder: "يوم/شهر/سنة",
+				onChange: handleDirectInputChange,
+				className: isModal ? "flex-1 px-3.5 py-2.5 rounded-xl border border-stone-300 focus:border-amber-500 focus:outline-none text-sm font-mono-num text-center" : "w-[96px] bg-transparent px-1.5 py-1.5 rounded-lg text-center font-mono-num text-xs text-stone-700 border border-transparent hover:border-stone-200 focus:border-amber-500 focus:bg-white focus:outline-none"
+			}),
+			/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
+				type: "button",
+				onClick: () => open ? setOpen(false) : openPopover(),
+				"aria-label": memberName ? `اختيار سريع لتاريخ ميلاد ${memberName}` : "اختيار سريع لتاريخ الميلاد",
+				"aria-expanded": open,
+				title: "قائمة اختيار سريع لتاريخ الميلاد (بدون تقليب السنين)",
+				className: isModal ? "inline-flex items-center gap-1.5 px-3 py-2.5 rounded-xl border border-amber-300 bg-amber-50 text-amber-900 hover:bg-amber-100 text-xs font-bold transition-colors shrink-0" : "p-1.5 rounded-lg text-amber-700 hover:bg-amber-50 hover:text-amber-900 transition-colors shrink-0 no-print",
+				children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(CalendarDays, { className: isModal ? "w-4 h-4" : "w-3.5 h-3.5" }), isModal && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: "اختيار سريع" })]
+			}),
+			open && (0, import_react_dom.createPortal)(/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+				ref: popoverRef,
+				role: "dialog",
+				"aria-label": memberName ? `إدخال سريع لتاريخ ميلاد ${memberName}` : "إدخال سريع لتاريخ الميلاد",
+				dir: "rtl",
+				style: popoverStyle,
+				onKeyDown: handlePopoverKeyDown,
+				className: "w-[340px] max-w-[calc(100vw-16px)] bg-white rounded-2xl border border-stone-200 shadow-2xl overflow-y-auto text-stone-900",
+				children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+					className: "bg-amber-700 text-white px-4 py-2 flex items-center justify-between gap-2",
+					children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+						className: "flex items-center gap-2 min-w-0",
+						children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(Cake, { className: "w-4 h-4 shrink-0" }), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+							className: "truncate",
+							children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
+								className: "text-xs font-extrabold leading-tight",
+								children: "إدخال سريع لتاريخ الميلاد"
+							}), memberName && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
+								className: "text-[11px] text-amber-100 truncate",
+								children: memberName
+							})]
+						})]
+					}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
+						type: "button",
+						onClick: () => setOpen(false),
+						"aria-label": "إغلاق قائمة تاريخ الميلاد",
+						className: "p-1 rounded-lg bg-white/15 hover:bg-white/25 transition-colors shrink-0",
+						children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(X$1, { className: "w-3.5 h-3.5" })
+					})]
+				}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+					className: "p-3 space-y-2.5",
+					children: [
+						/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
+							className: "text-[11px] font-bold text-stone-500 mb-1",
+							children: "اكتب الأرقام مباشرة (ينتقل تلقائياً بين الخانات):"
+						}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+							className: "grid grid-cols-3 gap-2",
+							children: [
+								/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("label", {
+									className: "block text-[10px] font-bold text-stone-600 text-center mb-1",
+									children: "اليوم (1-31)"
+								}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("input", {
+									ref: dayInputRef,
+									type: "text",
+									inputMode: "numeric",
+									dir: "ltr",
+									"aria-label": "يوم الميلاد",
+									placeholder: "15",
+									value: dayText,
+									onChange: (e) => handleDayInput(e.target.value),
+									className: "w-full px-2 py-1.5 rounded-xl border border-stone-300 focus:border-amber-600 focus:outline-none text-center font-mono-num text-sm font-bold"
+								})] }),
+								/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("label", {
+									className: "block text-[10px] font-bold text-stone-600 text-center mb-1",
+									children: "الشهر (1-12)"
+								}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("input", {
+									ref: monthInputRef,
+									type: "text",
+									inputMode: "numeric",
+									dir: "ltr",
+									"aria-label": "شهر الميلاد",
+									placeholder: "5 أو 12",
+									value: monthText,
+									onChange: (e) => handleMonthInput(e.target.value),
+									className: "w-full px-2 py-1.5 rounded-xl border border-stone-300 focus:border-amber-600 focus:outline-none text-center font-mono-num text-sm font-bold"
+								})] }),
+								/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("label", {
+									className: "block text-[10px] font-bold text-stone-600 text-center mb-1",
+									children: "السنة (اختياري)"
+								}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("input", {
+									ref: yearInputRef,
+									type: "text",
+									inputMode: "numeric",
+									dir: "ltr",
+									"aria-label": "سنة الميلاد",
+									placeholder: "2012",
+									value: yearText,
+									onChange: (e) => handleYearInput(e.target.value),
+									className: "w-full px-2 py-1.5 rounded-xl border border-stone-300 focus:border-amber-600 focus:outline-none text-center font-mono-num text-sm font-bold"
+								})] })
+							]
+						})] }),
+						/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+							className: "grid grid-cols-3 gap-2",
+							children: [
+								/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("select", {
+									"aria-label": "اختيار يوم الميلاد من القائمة",
+									value: validDay ? String(validDay) : "",
+									onChange: (e) => setDayText(e.target.value),
+									className: "px-2 py-1.5 rounded-xl border border-stone-200 bg-stone-50 text-xs font-bold text-stone-800 focus:border-amber-600 focus:outline-none",
+									children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("option", {
+										value: "",
+										children: "اليوم"
+									}), Array.from({ length: maxDayForMonth }, (_, i) => i + 1).map((d) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)("option", {
+										value: String(d),
+										children: d
+									}, d))]
+								}),
+								/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("select", {
+									"aria-label": "اختيار شهر الميلاد من القائمة",
+									value: validMonth ? String(validMonth) : "",
+									onChange: (e) => {
+										const mVal = e.target.value;
+										setMonthText(mVal);
+										if (mVal && validDay) {
+											const nextMax = getDaysInMonth(Number(mVal), validYear);
+											if (validDay > nextMax) setDayText(String(nextMax));
+										}
+									},
+									className: "px-2 py-1.5 rounded-xl border border-stone-200 bg-stone-50 text-xs font-bold text-stone-800 focus:border-amber-600 focus:outline-none",
+									children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("option", {
+										value: "",
+										children: "الشهر"
+									}), ARABIC_MONTHS.map((label, idx) => /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("option", {
+										value: String(idx + 1),
+										children: [
+											idx + 1,
+											" - ",
+											label
+										]
+									}, label))]
+								}),
+								/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("select", {
+									"aria-label": "اختيار سنة الميلاد من القائمة",
+									value: validYear ? String(validYear) : "",
+									onChange: (e) => setYearText(e.target.value),
+									className: "px-2 py-1.5 rounded-xl border border-stone-200 bg-stone-50 text-xs font-bold text-stone-800 focus:border-amber-600 focus:outline-none",
+									children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("option", {
+										value: "",
+										children: "بدون سنة"
+									}), yearOptions.map((y) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)("option", {
+										value: String(y),
+										children: y
+									}, y))]
+								})
+							]
+						}),
+						/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+							className: "space-y-1",
+							children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
+								className: "text-[11px] font-bold text-stone-500",
+								children: "سنوات سريعة (ضغطة واحدة):"
+							}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
+								className: "flex flex-wrap gap-1.5",
+								dir: "ltr",
+								children: suggestedYears.map((y) => {
+									return /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
+										type: "button",
+										onClick: () => setYearText(String(y)),
+										className: `px-2 py-1 rounded-lg text-[11px] font-mono-num font-bold border transition-colors ${yearText === String(y) ? "bg-amber-700 text-white border-amber-700" : "bg-stone-50 text-stone-700 border-stone-200 hover:bg-amber-50 hover:border-amber-300"}`,
+										children: y
+									}, y);
+								})
+							})]
+						}),
+						/* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
+							className: "rounded-xl px-3 py-2 bg-stone-50 border border-stone-200/80 flex items-center justify-between text-xs min-h-[36px]",
+							children: arabicPreview ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+								className: "font-extrabold text-emerald-800",
+								children: arabicPreview
+							}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+								className: "font-mono-num text-[11px] font-bold text-stone-500",
+								dir: "ltr",
+								children: composeBirthdayValue(validDay, validMonth, validYear)
+							})] }) : hasPartialInvalidYear ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+								className: "text-amber-700 font-bold text-[11px]",
+								children: "أكمل السنة من 4 أرقام (مثال: 2012) أو اتركها فارغة"
+							}) : /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+								className: "text-stone-400 font-semibold text-[11px]",
+								children: "اختر اليوم والشهر (السنة اختيارية)"
+							})
+						}),
+						/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+							className: "flex items-center justify-between gap-2 pt-1",
+							children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
+								type: "button",
+								onClick: handleClear,
+								className: "inline-flex items-center gap-1 px-2.5 py-2 rounded-xl border border-stone-200 text-stone-600 hover:bg-red-50 hover:text-red-700 hover:border-red-200 text-xs font-bold transition-colors",
+								children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(Eraser, { className: "w-3.5 h-3.5" }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: "مسح" })]
+							}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
+								type: "button",
+								disabled: !canApply,
+								onClick: applySelection,
+								className: "flex-1 inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-xl bg-amber-700 hover:bg-amber-800 text-white text-xs font-extrabold transition-colors disabled:opacity-45 disabled:cursor-not-allowed",
+								children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(Check, { className: "w-4 h-4" }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: "اعتماد التاريخ" })]
+							})]
+						})
+					]
+				})]
+			}), document.body)
+		]
+	});
+};
+// src/components/WhatsAppIcon.tsx
 var WhatsAppIcon = ({ className = "w-4 h-4" }) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)("svg", {
 	viewBox: "0 0 24 24",
 	fill: "currentColor",
@@ -42059,18 +42710,17 @@ var AddMemberModal = ({ open, family, activeDate, onClose, onSubmit }) => {
 										children: "(اختياري)"
 									})]
 								}),
-								/* @__PURE__ */ (0, import_jsx_runtime.jsx)("input", {
-									id: "new-member-birthday",
-									type: "text",
-									dir: "ltr",
+								/* @__PURE__ */ (0, import_jsx_runtime.jsx)(BirthdayFastInput, {
+									inputId: "new-member-birthday",
 									value: birthday,
-									onChange: (e) => setBirthday(e.target.value),
-									placeholder: "DD/MM/YYYY",
-									className: "w-full px-3.5 py-2.5 rounded-xl border border-stone-300 focus:border-amber-500 focus:outline-none text-sm font-mono-num text-center"
+									onChange: setBirthday,
+									stageGroup: family.stageGroup,
+									ariaLabel: "تاريخ الميلاد (اختياري)",
+									variant: "modal"
 								}),
 								/* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", {
 									className: "mt-1 text-[11px] text-stone-500",
-									children: "مثال: 15/05/2010 أو 15/05 — حقل اختياري يمكن تركه فارغاً"
+									children: "اكتب التاريخ مباشرة (مثال: 15/5/2010 أو 1552010) أو اضغط «اختيار سريع» — حقل اختياري"
 								})
 							]
 						})]
@@ -42114,6 +42764,254 @@ var AddMemberModal = ({ open, family, activeDate, onClose, onSubmit }) => {
 					})
 				]
 			})]
+		})
+	});
+};
+// src/components/ChurchBirthdaysModal.tsx
+function formatRelativeFuture$1(daysUntil) {
+	if (daysUntil === 1) return "غداً";
+	if (daysUntil === 2) return "بعد يومين";
+	return `بعد ${daysUntil} أيام`;
+}
+function formatRelativePast$1(daysSince) {
+	if (daysSince === 1) return "أمس";
+	if (daysSince === 2) return "قبل يومين";
+	return `قبل ${daysSince} أيام`;
+}
+var ChurchBirthdaysModal = ({ open, families, members, todayIso, onOpenFamily, onClose }) => {
+	const [filter, setFilter] = (0, import_react.useState)("all");
+	const familyById = (0, import_react.useMemo)(() => new Map(families.map((f) => [f.id, f])), [families]);
+	const windows = (0, import_react.useMemo)(() => {
+		return partitionBirthdaysByWindow(computeBirthdays(members, todayIso));
+	}, [members, todayIso]);
+	if (!open) return null;
+	const totalCount = windows.today.length + windows.nextWeek.length + windows.pastWeek.length;
+	const renderEntryCard = (entry, mode) => {
+		const { member, parsed, daysUntil, daysSince, turningAge, completedAge } = entry;
+		const fam = familyById.get(member.familyId);
+		const familyName = fam?.name ?? "أسرة بالكنيسة";
+		const palette = FAMILY_THEMES[fam?.theme ?? "indigo"] ?? FAMILY_THEMES.indigo;
+		const phoneInfo = formatPhoneForContacts(member.phone, member.notes);
+		const waUrl = buildWhatsAppUrl(member.phone, member.notes, mode === "pastWeek" ? buildDelayedBirthdayWhatsAppMessage(member.name, familyName) : buildBirthdayWhatsAppMessage(member.name, familyName));
+		const ageText = mode === "today" ? turningAge !== null ? `يُتم اليوم ${turningAge} عاماً` : "العمر غير مسجل" : mode === "pastWeek" ? completedAge !== null ? `أتمّ ${completedAge} عاماً` : "العمر غير مسجل" : turningAge !== null ? `سيُتم ${turningAge} عاماً` : "العمر غير مسجل";
+		const timingBadge = mode === "today" ? {
+			text: "اليوم 🎂",
+			cls: "bg-rose-100 text-rose-800 border-rose-200"
+		} : mode === "nextWeek" ? {
+			text: formatRelativeFuture$1(daysUntil),
+			cls: "bg-emerald-100 text-emerald-900 border-emerald-200"
+		} : {
+			text: formatRelativePast$1(daysSince),
+			cls: "bg-amber-100 text-amber-900 border-amber-200"
+		};
+		return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+			className: `rounded-2xl border p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 ${mode === "today" ? "bg-gradient-to-l from-amber-50/90 to-rose-50/60 border-amber-200" : "bg-stone-50/70 border-stone-200"}`,
+			children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+				className: "min-w-0 space-y-1.5",
+				children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+					className: "flex flex-wrap items-center gap-2",
+					children: [
+						/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+							className: "font-extrabold text-sm text-stone-900",
+							children: member.name
+						}),
+						/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+							className: `text-[11px] font-extrabold px-2 py-0.5 rounded-lg border ${timingBadge.cls}`,
+							children: timingBadge.text
+						}),
+						fam && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
+							type: "button",
+							onClick: () => {
+								onClose();
+								onOpenFamily(fam.id);
+							},
+							className: `inline-flex items-center gap-1 text-[11px] font-bold px-2 py-0.5 rounded-lg bg-white border ${palette.cardBorder} ${palette.badgeText} hover:underline`,
+							children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: familyName }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)(ArrowLeft, { className: "w-3 h-3" })]
+						})
+					]
+				}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+					className: "flex flex-wrap items-center gap-x-2.5 gap-y-1 text-xs text-stone-700",
+					children: [
+						/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+							className: "font-extrabold text-stone-900 tabular-nums",
+							children: ageText
+						}),
+						/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+							"aria-hidden": "true",
+							className: "text-stone-300",
+							children: "•"
+						}),
+						/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", {
+							className: "tabular-nums text-stone-600",
+							children: [
+								parsed.day,
+								" ",
+								ARABIC_MONTHS[parsed.month - 1],
+								parsed.year ? ` ${parsed.year}` : ""
+							]
+						}),
+						/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+							"aria-hidden": "true",
+							className: "text-stone-300",
+							children: "•"
+						}),
+						/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", {
+							className: "inline-flex items-center gap-1",
+							children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(Phone, { className: "w-3 h-3 text-stone-400" }), member.phone?.trim() ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+								dir: "ltr",
+								className: "font-mono-num font-bold text-stone-800",
+								children: member.phone.trim()
+							}) : /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+								className: "text-stone-400",
+								children: "بدون رقم"
+							})]
+						})
+					]
+				})]
+			}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+				className: "flex items-center gap-1.5 shrink-0",
+				children: [phoneInfo.isValid && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("a", {
+					href: phoneInfo.telHref,
+					"aria-label": `اتصال بـ ${member.name}`,
+					className: "inline-flex items-center gap-1 px-2.5 py-2 rounded-xl bg-blue-50 text-blue-800 hover:bg-blue-100 text-xs font-bold transition-colors whitespace-nowrap",
+					children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(Phone, { className: "w-3.5 h-3.5" }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: "اتصال" })]
+				}), waUrl && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("a", {
+					href: waUrl,
+					target: "_blank",
+					rel: "noopener noreferrer",
+					"aria-label": `تهنئة ${member.name} على واتساب`,
+					className: "inline-flex items-center gap-1 px-3 py-2 rounded-xl bg-emerald-600 text-white hover:bg-emerald-700 text-xs font-bold transition-colors whitespace-nowrap",
+					children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(WhatsAppIcon, { className: "w-3.5 h-3.5" }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: "واتساب" })]
+				})]
+			})]
+		}, `${mode}-${member.id}`);
+	};
+	return /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
+		className: "fixed inset-0 z-50 bg-stone-950/55 backdrop-blur-xs flex items-center justify-center p-4 no-print",
+		role: "dialog",
+		"aria-modal": "true",
+		"aria-labelledby": "church-birthdays-title",
+		children: /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+			className: "bg-white rounded-3xl shadow-2xl border border-stone-200 max-w-3xl w-full overflow-hidden max-h-[90vh] flex flex-col",
+			children: [
+				/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+					className: "bg-gradient-to-l from-amber-800 via-amber-700 to-orange-700 text-white px-6 py-4 flex items-center justify-between gap-3",
+					children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+						className: "flex items-center gap-3 min-w-0",
+						children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
+							className: "w-10 h-10 rounded-xl bg-white/15 flex items-center justify-center shrink-0",
+							children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Cake, { className: "w-5 h-5 text-amber-200" })
+						}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+							className: "min-w-0",
+							children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+								className: "flex items-center gap-2",
+								children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("h2", {
+									id: "church-birthdays-title",
+									className: "text-lg font-extrabold truncate",
+									children: "أعياد الميلاد في كل الأسر"
+								}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", {
+									className: "px-2 py-0.5 rounded-lg bg-white/20 text-white text-xs font-black tabular-nums",
+									children: ["اليوم: ", windows.today.length]
+								})]
+							}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("p", {
+								className: "text-xs text-amber-100 truncate",
+								children: [formatArabicDateFull(todayIso), " — اليوم، الأسبوع القادم، والأسبوع السابق"]
+							})]
+						})]
+					}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
+						type: "button",
+						onClick: onClose,
+						"aria-label": "إغلاق نافذة أعياد الميلاد",
+						className: "p-2 rounded-xl bg-white/15 hover:bg-white/25 transition-colors shrink-0",
+						children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(X$1, { className: "w-4 h-4" })
+					})]
+				}),
+				/* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
+					className: "px-6 pt-4 pb-3 border-b border-stone-100 bg-[#FDFBF7] flex flex-wrap items-center gap-1.5",
+					children: [
+						{
+							id: "all",
+							label: `الكل (${totalCount})`
+						},
+						{
+							id: "today",
+							label: `اليوم (${windows.today.length})`
+						},
+						{
+							id: "nextWeek",
+							label: `الأسبوع القادم (${windows.nextWeek.length})`
+						},
+						{
+							id: "pastWeek",
+							label: `الأسبوع السابق (${windows.pastWeek.length})`
+						}
+					].map((tab) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
+						type: "button",
+						onClick: () => setFilter(tab.id),
+						className: `px-3.5 py-1.5 rounded-xl text-xs font-extrabold transition-colors tabular-nums ${filter === tab.id ? "bg-stone-900 text-white" : "bg-white border border-stone-200 text-stone-700 hover:bg-stone-100"}`,
+						children: tab.label
+					}, tab.id))
+				}),
+				/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+					className: "p-6 space-y-6 overflow-y-auto",
+					children: [
+						(filter === "all" || filter === "today") && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("section", {
+							className: "space-y-3",
+							children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
+								className: "flex items-center justify-between",
+								children: /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("h3", {
+									className: "text-sm font-extrabold text-stone-900 flex items-center gap-2",
+									children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(Cake, { className: "w-4 h-4 text-rose-600" }), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", { children: [
+										"أعياد ميلاد اليوم (",
+										windows.today.length,
+										")"
+									] })]
+								})
+							}), windows.today.length === 0 ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
+								className: "rounded-2xl border border-dashed border-stone-200 bg-stone-50/70 p-4 text-center text-xs font-medium text-stone-500",
+								children: "لا توجد أعياد ميلاد مسجلة بتاريخ اليوم في جميع الأسر."
+							}) : /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
+								className: "space-y-2.5",
+								children: windows.today.map((entry) => renderEntryCard(entry, "today"))
+							})]
+						}),
+						(filter === "all" || filter === "nextWeek") && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("section", {
+							className: "space-y-3",
+							children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("h3", {
+								className: "text-sm font-extrabold text-stone-900 flex items-center gap-2",
+								children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(CalendarClock, { className: "w-4 h-4 text-emerald-700" }), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", { children: [
+									"أعياد الميلاد في الأسبوع القادم (",
+									windows.nextWeek.length,
+									")"
+								] })]
+							}), windows.nextWeek.length === 0 ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
+								className: "rounded-2xl border border-dashed border-stone-200 bg-stone-50/70 p-4 text-center text-xs font-medium text-stone-500",
+								children: "لا توجد أعياد ميلاد خلال الأسبوع القادم."
+							}) : /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
+								className: "space-y-2.5",
+								children: windows.nextWeek.map((entry) => renderEntryCard(entry, "nextWeek"))
+							})]
+						}),
+						(filter === "all" || filter === "pastWeek") && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("section", {
+							className: "space-y-3",
+							children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("h3", {
+								className: "text-sm font-extrabold text-stone-900 flex items-center gap-2",
+								children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(History, { className: "w-4 h-4 text-amber-800" }), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", { children: [
+									"أعياد الميلاد في الأسبوع السابق (",
+									windows.pastWeek.length,
+									")"
+								] })]
+							}), windows.pastWeek.length === 0 ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
+								className: "rounded-2xl border border-dashed border-stone-200 bg-stone-50/70 p-4 text-center text-xs font-medium text-stone-500",
+								children: "لا توجد أعياد ميلاد في الأسبوع السابق."
+							}) : /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
+								className: "space-y-2.5",
+								children: windows.pastWeek.map((entry) => renderEntryCard(entry, "pastWeek"))
+							})]
+						})
+					]
+				})
+			]
 		})
 	});
 };
@@ -43432,11 +44330,26 @@ var AttendanceSheetTab = ({ family, members, logs, targetDate, allowDatePicking,
 	});
 };
 // src/components/BirthdaysTab.tsx
-var BirthdaysTab = ({ family, members, todayIso }) => {
+function formatRelativeFuture(daysUntil) {
+	if (daysUntil === 1) return "غداً";
+	if (daysUntil === 2) return "بعد يومين";
+	return `بعد ${daysUntil} أيام`;
+}
+function formatRelativePast(daysSince) {
+	if (daysSince === 1) return "أمس";
+	if (daysSince === 2) return "قبل يومين";
+	return `قبل ${daysSince} أيام`;
+}
+function formatAgeBadge(age, mode) {
+	if (age === null) return "العمر غير مسجل";
+	if (mode === "today") return `يُتم اليوم ${age} عاماً`;
+	if (mode === "past") return `أتمّ ${age} عاماً`;
+	return `سيُتم ${age} عاماً`;
+}
+var BirthdaysTab = ({ family, members, todayIso, churchTodayBirthdaysCount = 0, onOpenChurchBirthdays }) => {
 	const [selectedMonth, setSelectedMonth] = (0, import_react.useState)(0);
 	const allBirthdays = (0, import_react.useMemo)(() => computeBirthdays(members, todayIso), [members, todayIso]);
-	const todayBirthdays = (0, import_react.useMemo)(() => allBirthdays.filter((b) => b.daysUntil === 0), [allBirthdays]);
-	const upcoming30Days = (0, import_react.useMemo)(() => allBirthdays.filter((b) => b.daysUntil > 0 && b.daysUntil <= 30), [allBirthdays]);
+	const windows = (0, import_react.useMemo)(() => partitionBirthdaysByWindow(allBirthdays), [allBirthdays]);
 	const monthCounts = (0, import_react.useMemo)(() => {
 		const counts = new Array(13).fill(0);
 		counts[0] = allBirthdays.length;
@@ -43446,106 +44359,248 @@ var BirthdaysTab = ({ family, members, todayIso }) => {
 	const filteredList = (0, import_react.useMemo)(() => {
 		return [...selectedMonth === 0 ? allBirthdays : allBirthdays.filter((b) => b.parsed.month === selectedMonth)].sort((a, b) => a.parsed.month - b.parsed.month || a.parsed.day - b.parsed.day);
 	}, [allBirthdays, selectedMonth]);
+	const renderWindowCard = (entry, mode) => {
+		const { member, parsed, daysUntil, daysSince, turningAge, completedAge } = entry;
+		const phoneInfo = formatPhoneForContacts(member.phone, member.notes);
+		const waMessage = mode === "pastWeek" ? buildDelayedBirthdayWhatsAppMessage(member.name, family.name) : buildBirthdayWhatsAppMessage(member.name, family.name);
+		const waUrl = buildWhatsAppUrl(member.phone, member.notes, waMessage);
+		const ageLabel = mode === "today" ? formatAgeBadge(turningAge, "today") : mode === "pastWeek" ? formatAgeBadge(completedAge, "past") : formatAgeBadge(turningAge, "future");
+		if (mode === "today") return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+			className: "bg-white/15 backdrop-blur-sm border border-white/25 rounded-2xl p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3",
+			children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+				className: "min-w-0 space-y-1",
+				children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+					className: "flex flex-wrap items-center gap-2",
+					children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+						className: "font-extrabold text-base text-white",
+						children: member.name
+					}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+						className: "text-[11px] font-extrabold px-2 py-0.5 rounded-lg bg-amber-300/25 text-amber-100 border border-amber-200/30 tabular-nums",
+						children: ageLabel
+					})]
+				}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+					className: "flex flex-wrap items-center gap-2 text-xs text-amber-100",
+					children: [
+						/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", {
+							className: "tabular-nums",
+							children: [
+								parsed.day,
+								" ",
+								ARABIC_MONTHS[parsed.month - 1],
+								parsed.year ? ` ${parsed.year}` : ""
+							]
+						}),
+						/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+							"aria-hidden": "true",
+							children: "·"
+						}),
+						member.phone?.trim() ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+							dir: "ltr",
+							className: "font-mono-num font-bold text-white",
+							children: member.phone.trim()
+						}) : /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+							className: "text-amber-200/80",
+							children: "بدون رقم تليفون"
+						})
+					]
+				})]
+			}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+				className: "flex items-center gap-2 shrink-0 no-print",
+				children: [phoneInfo.isValid && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("a", {
+					href: phoneInfo.telHref,
+					"aria-label": `اتصال بـ ${member.name}`,
+					className: "inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-white/20 hover:bg-white/30 text-white text-xs font-bold transition-colors whitespace-nowrap",
+					children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(Phone, { className: "w-3.5 h-3.5" }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: "اتصال" })]
+				}), waUrl && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("a", {
+					href: waUrl,
+					target: "_blank",
+					rel: "noopener noreferrer",
+					"aria-label": `تهنئة ${member.name} على واتساب`,
+					className: "inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-emerald-500 hover:bg-emerald-600 text-white text-xs font-bold transition-colors whitespace-nowrap",
+					children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(WhatsAppIcon, { className: "w-4 h-4" }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: "واتساب" })]
+				})]
+			})]
+		}, member.id);
+		const timingLabel = mode === "nextWeek" ? formatRelativeFuture(daysUntil) : formatRelativePast(daysSince);
+		const badgeClass = mode === "nextWeek" ? "bg-emerald-100 text-emerald-900 border-emerald-200" : "bg-amber-100 text-amber-900 border-amber-200";
+		return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+			className: "rounded-2xl border border-stone-200 bg-stone-50/70 p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3",
+			children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+				className: "min-w-0 space-y-1.5",
+				children: [
+					/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+						className: "flex flex-wrap items-center gap-2",
+						children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+							className: "font-extrabold text-sm text-stone-900",
+							children: member.name
+						}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+							className: `text-[11px] font-extrabold px-2 py-0.5 rounded-lg border tabular-nums ${badgeClass}`,
+							children: timingLabel
+						})]
+					}),
+					/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+						className: "flex flex-wrap items-center gap-x-2.5 gap-y-1 text-xs text-stone-600",
+						children: [
+							/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+								className: "font-bold text-stone-800 tabular-nums",
+								children: ageLabel
+							}),
+							/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+								"aria-hidden": "true",
+								className: "text-stone-300",
+								children: "•"
+							}),
+							/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", {
+								className: "tabular-nums",
+								children: [
+									parsed.day,
+									" ",
+									ARABIC_MONTHS[parsed.month - 1],
+									parsed.year ? ` ${parsed.year}` : ""
+								]
+							})
+						]
+					}),
+					/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+						className: "flex items-center gap-1.5 text-xs",
+						children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(Phone, { className: "w-3.5 h-3.5 text-stone-400 shrink-0" }), member.phone?.trim() ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+							dir: "ltr",
+							className: "font-mono-num font-bold text-stone-800",
+							children: member.phone.trim()
+						}) : /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+							className: "text-stone-400",
+							children: "بدون رقم تليفون"
+						})]
+					})
+				]
+			}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+				className: "flex items-center gap-1.5 shrink-0 no-print",
+				children: [phoneInfo.isValid && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("a", {
+					href: phoneInfo.telHref,
+					"aria-label": `اتصال بـ ${member.name}`,
+					className: "inline-flex items-center gap-1 px-2.5 py-2 rounded-xl bg-blue-50 text-blue-800 hover:bg-blue-100 text-xs font-bold transition-colors whitespace-nowrap",
+					children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(Phone, { className: "w-3.5 h-3.5" }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: "اتصال" })]
+				}), waUrl && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("a", {
+					href: waUrl,
+					target: "_blank",
+					rel: "noopener noreferrer",
+					"aria-label": `تهنئة ${member.name} على واتساب`,
+					className: "inline-flex items-center gap-1 px-2.5 py-2 rounded-xl bg-emerald-600 text-white hover:bg-emerald-700 text-xs font-bold transition-colors whitespace-nowrap",
+					children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(WhatsAppIcon, { className: "w-3.5 h-3.5" }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: "واتساب" })]
+				})]
+			})]
+		}, member.id);
+	};
 	return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
 		className: "space-y-6",
 		children: [
 			/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("section", {
-				className: "rounded-2xl bg-gradient-to-l from-amber-800 via-amber-700 to-orange-700 text-white p-6 space-y-4",
-				children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
-					className: "flex items-center justify-between gap-3",
-					children: /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+				className: "rounded-2xl bg-gradient-to-l from-amber-800 via-amber-700 to-orange-700 text-white p-6 space-y-4 shadow-sm",
+				children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+					className: "flex flex-wrap items-center justify-between gap-3",
+					children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
 						className: "flex items-center gap-3",
 						children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
-							className: "w-11 h-11 rounded-2xl bg-white/15 flex items-center justify-center",
+							className: "w-11 h-11 rounded-2xl bg-white/15 flex items-center justify-center shrink-0",
 							children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Cake, { className: "w-6 h-6 text-amber-200" })
-						}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("h2", {
-							className: "text-lg font-extrabold",
-							children: "أعياد ميلاد اليوم"
-						}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", {
-							className: "text-xs text-amber-100",
-							children: todayBirthdays.length > 0 ? `كل عام وأبناؤنا بخير — ${todayBirthdays.length} احتفال اليوم` : "لا توجد أعياد ميلاد مسجلة بتاريخ اليوم."
-						})] })]
-					})
-				}), todayBirthdays.length > 0 && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
-					className: "grid grid-cols-1 md:grid-cols-2 gap-3",
-					children: todayBirthdays.map(({ member, turningAge }) => {
-						const waUrl = buildWhatsAppUrl(member.phone, member.notes, buildBirthdayWhatsAppMessage(member.name, family.name));
-						return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-							className: "bg-white/15 backdrop-blur-sm border border-white/20 rounded-xl p-4 flex items-center justify-between gap-3",
-							children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
-								className: "font-extrabold text-base",
-								children: member.name
-							}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
-								className: "text-xs text-amber-100 mt-0.5 tabular-nums",
-								children: turningAge !== null ? `يُتم اليوم ${turningAge} عاماً` : "عيد ميلاد سعيد"
-							})] }), waUrl ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("a", {
-								href: waUrl,
-								target: "_blank",
-								rel: "noopener noreferrer",
-								className: "inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-emerald-500 hover:bg-emerald-600 text-white text-xs font-bold transition-colors whitespace-nowrap",
-								children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(WhatsAppIcon, { className: "w-4 h-4" }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: "تهنئة واتساب" })]
-							}) : /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-								className: "text-xs text-amber-200",
-								children: "بدون رقم"
+						}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+							className: "flex items-center gap-2",
+							children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("h2", {
+								className: "text-lg font-extrabold",
+								children: "أعياد ميلاد اليوم"
+							}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+								className: "px-2 py-0.5 rounded-lg bg-white/20 text-white text-xs font-black tabular-nums",
+								children: windows.today.length
 							})]
-						}, member.id);
-					})
-				})]
-			}),
-			/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("section", {
-				className: "bg-white rounded-2xl border border-stone-200 p-5 space-y-4",
-				children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-					className: "flex items-center gap-2",
-					children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(Gift, { className: "w-5 h-5 text-amber-700" }), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("h3", {
-						className: "text-base font-extrabold text-stone-900",
+						}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", {
+							className: "text-xs text-amber-100 mt-0.5",
+							children: windows.today.length > 0 ? `كل عام وأبناؤنا بخير — ${windows.today.length} عيد ميلاد اليوم في ${family.name}` : `لا توجد أعياد ميلاد مسجلة بتاريخ اليوم في ${family.name}.`
+						})] })]
+					}), onOpenChurchBirthdays && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
+						type: "button",
+						onClick: onOpenChurchBirthdays,
+						className: "inline-flex items-center gap-2 px-3.5 py-2 rounded-xl bg-white/15 hover:bg-white/25 border border-white/20 text-white text-xs font-extrabold transition-colors no-print",
 						children: [
-							"أعياد الميلاد القادمة خلال 30 يوماً (",
-							upcoming30Days.length,
-							")"
+							/* @__PURE__ */ (0, import_jsx_runtime.jsx)(Users, { className: "w-4 h-4 text-amber-200" }),
+							/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: "أعياد ميلاد كل الأسر اليوم" }),
+							/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+								className: "px-1.5 py-0.5 rounded-md bg-amber-300 text-stone-950 text-[11px] font-black tabular-nums leading-none",
+								children: churchTodayBirthdaysCount
+							})
 						]
 					})]
-				}), upcoming30Days.length === 0 ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", {
-					className: "text-sm text-stone-500",
-					children: "لا توجد أعياد ميلاد قادمة خلال الثلاثين يوماً المقبلة."
-				}) : /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
-					className: "grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3",
-					children: upcoming30Days.map(({ member, parsed, daysUntil, turningAge }) => {
-						const waUrl = buildWhatsAppUrl(member.phone, member.notes, buildBirthdayWhatsAppMessage(member.name, family.name));
-						return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-							className: "rounded-xl border border-stone-200 p-3.5 flex items-center justify-between gap-3 bg-stone-50/50",
-							children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-								className: "min-w-0",
-								children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
-									className: "font-bold text-stone-900 truncate",
-									children: member.name
-								}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-									className: "text-xs text-stone-600 mt-0.5 tabular-nums",
-									children: [
-										parsed.day,
-										" ",
-										ARABIC_MONTHS[parsed.month - 1],
-										turningAge !== null ? ` · ${turningAge} سنة` : "",
-										` · بعد ${daysUntil} يوم`
-									]
-								})]
-							}), waUrl && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("a", {
-								href: waUrl,
-								target: "_blank",
-								rel: "noopener noreferrer",
-								"aria-label": `تهنئة ${member.name} على واتساب`,
-								className: "p-2 rounded-xl bg-emerald-50 text-emerald-700 hover:bg-emerald-100 shrink-0",
-								children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(WhatsAppIcon, { className: "w-4 h-4" })
-							})]
-						}, member.id);
-					})
+				}), windows.today.length > 0 && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
+					className: "grid grid-cols-1 lg:grid-cols-2 gap-3",
+					children: windows.today.map((entry) => renderWindowCard(entry, "today"))
+				})]
+			}),
+			/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+				className: "grid grid-cols-1 lg:grid-cols-2 gap-5",
+				children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("section", {
+					className: "bg-white rounded-2xl border border-stone-200 p-5 space-y-4",
+					children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+						className: "flex items-center justify-between gap-2",
+						children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+							className: "flex items-center gap-2.5",
+							children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
+								className: "w-9 h-9 rounded-xl bg-emerald-50 text-emerald-700 flex items-center justify-center shrink-0",
+								children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(CalendarClock, { className: "w-5 h-5" })
+							}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("h3", {
+								className: "text-base font-extrabold text-stone-900",
+								children: "أعياد الميلاد في الأسبوع القادم"
+							}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", {
+								className: "text-xs text-stone-500",
+								children: "خلال الأيام الـ 7 القادمة من تاريخ اليوم"
+							})] })]
+						}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+							className: "px-2.5 py-1 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-800 text-xs font-extrabold tabular-nums",
+							children: windows.nextWeek.length
+						})]
+					}), windows.nextWeek.length === 0 ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
+						className: "rounded-xl border border-dashed border-stone-200 bg-stone-50/60 p-5 text-center text-xs font-medium text-stone-500",
+						children: "لا توجد أعياد ميلاد خلال الأسبوع القادم."
+					}) : /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
+						className: "space-y-3",
+						children: windows.nextWeek.map((entry) => renderWindowCard(entry, "nextWeek"))
+					})]
+				}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("section", {
+					className: "bg-white rounded-2xl border border-stone-200 p-5 space-y-4",
+					children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+						className: "flex items-center justify-between gap-2",
+						children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+							className: "flex items-center gap-2.5",
+							children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
+								className: "w-9 h-9 rounded-xl bg-amber-50 text-amber-800 flex items-center justify-center shrink-0",
+								children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(History, { className: "w-5 h-5" })
+							}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("h3", {
+								className: "text-base font-extrabold text-stone-900",
+								children: "أعياد الميلاد في الأسبوع السابق"
+							}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", {
+								className: "text-xs text-stone-500",
+								children: "خلال الأيام الـ 7 الماضية لمتابعة التهنئة"
+							})] })]
+						}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+							className: "px-2.5 py-1 rounded-xl bg-amber-50 border border-amber-200 text-amber-900 text-xs font-extrabold tabular-nums",
+							children: windows.pastWeek.length
+						})]
+					}), windows.pastWeek.length === 0 ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
+						className: "rounded-xl border border-dashed border-stone-200 bg-stone-50/60 p-5 text-center text-xs font-medium text-stone-500",
+						children: "لا توجد أعياد ميلاد في الأسبوع السابق."
+					}) : /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
+						className: "space-y-3",
+						children: windows.pastWeek.map((entry) => renderWindowCard(entry, "pastWeek"))
+					})]
 				})]
 			}),
 			/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("section", {
 				className: "bg-white rounded-2xl border border-stone-200 p-5 space-y-4",
 				children: [
-					/* @__PURE__ */ (0, import_jsx_runtime.jsx)("h3", {
-						className: "text-base font-extrabold text-stone-900",
-						children: "دليل أعياد الميلاد حسب الأشهر"
+					/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+						className: "flex items-center gap-2",
+						children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(Gift, { className: "w-5 h-5 text-amber-700" }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("h3", {
+							className: "text-base font-extrabold text-stone-900",
+							children: "دليل أعياد الميلاد حسب الأشهر"
+						})]
 					}),
 					/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
 						className: "flex flex-wrap items-center gap-1.5",
@@ -43593,26 +44648,31 @@ var BirthdaysTab = ({ family, members, todayIso }) => {
 									}),
 									/* @__PURE__ */ (0, import_jsx_runtime.jsx)("th", {
 										className: "px-3 py-2.5 text-right font-bold",
-										children: "يوم الميلاد"
+										children: "رقم التليفون"
+									}),
+									/* @__PURE__ */ (0, import_jsx_runtime.jsx)("th", {
+										className: "px-3 py-2.5 text-right font-bold",
+										children: "تاريخ الميلاد"
 									}),
 									/* @__PURE__ */ (0, import_jsx_runtime.jsx)("th", {
 										className: "px-3 py-2.5 text-center font-bold",
-										children: "العمر القادم"
+										children: "العمر"
 									}),
 									/* @__PURE__ */ (0, import_jsx_runtime.jsx)("th", {
 										className: "px-3 py-2.5 text-center font-bold",
-										children: "المتبقي"
+										children: "الحالة"
 									}),
 									/* @__PURE__ */ (0, import_jsx_runtime.jsx)("th", {
 										className: "px-3 py-2.5 text-left font-bold no-print",
-										children: "تهنئة"
+										children: "تواصل وتهنئة"
 									})
 								] })
 							}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("tbody", {
 								className: "divide-y divide-stone-100",
-								children: filteredList.map(({ member, parsed, daysUntil, turningAge }, idx) => {
+								children: filteredList.map(({ member, parsed, daysUntil, daysSince, turningAge, completedAge }, idx) => {
 									const phoneInfo = formatPhoneForContacts(member.phone, member.notes);
-									const waUrl = buildWhatsAppUrl(member.phone, member.notes, buildBirthdayWhatsAppMessage(member.name, family.name));
+									const isPastWeek = daysSince >= 1 && daysSince <= 7;
+									const waUrl = buildWhatsAppUrl(member.phone, member.notes, isPastWeek ? buildDelayedBirthdayWhatsAppMessage(member.name, family.name) : buildBirthdayWhatsAppMessage(member.name, family.name));
 									return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("tr", {
 										className: "hover:bg-stone-50/70",
 										children: [
@@ -43624,8 +44684,19 @@ var BirthdaysTab = ({ family, members, todayIso }) => {
 												className: "px-3 py-2.5 font-bold text-stone-900",
 												children: member.name
 											}),
+											/* @__PURE__ */ (0, import_jsx_runtime.jsx)("td", {
+												className: "px-3 py-2.5 text-stone-700 whitespace-nowrap",
+												children: member.phone?.trim() ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+													dir: "ltr",
+													className: "font-mono-num font-semibold text-xs",
+													children: member.phone.trim()
+												}) : /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+													className: "text-xs text-stone-400",
+													children: "—"
+												})
+											}),
 											/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("td", {
-												className: "px-3 py-2.5 text-stone-700 tabular-nums",
+												className: "px-3 py-2.5 text-stone-700 tabular-nums whitespace-nowrap",
 												children: [
 													parsed.day,
 													" ",
@@ -43634,34 +44705,63 @@ var BirthdaysTab = ({ family, members, todayIso }) => {
 												]
 											}),
 											/* @__PURE__ */ (0, import_jsx_runtime.jsx)("td", {
-												className: "px-3 py-2.5 text-center text-stone-700 tabular-nums",
-												children: turningAge !== null ? `${turningAge} سنة` : "—"
+												className: "px-3 py-2.5 text-center text-stone-700 tabular-nums whitespace-nowrap",
+												children: daysUntil === 0 && turningAge !== null ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", {
+													className: "font-bold text-amber-800",
+													children: [
+														"يُتم اليوم ",
+														turningAge,
+														" عاماً"
+													]
+												}) : isPastWeek && completedAge !== null ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", {
+													className: "font-semibold text-stone-800",
+													children: [
+														"أتمّ ",
+														completedAge,
+														" عاماً"
+													]
+												}) : turningAge !== null ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", { children: [
+													"سيُتم ",
+													turningAge,
+													" عاماً"
+												] }) : "—"
 											}),
 											/* @__PURE__ */ (0, import_jsx_runtime.jsx)("td", {
-												className: "px-3 py-2.5 text-center text-xs font-bold tabular-nums",
+												className: "px-3 py-2.5 text-center text-xs font-bold tabular-nums whitespace-nowrap",
 												children: daysUntil === 0 ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-													className: "text-amber-700",
-													children: "اليوم!"
+													className: "px-2 py-0.5 rounded-md bg-amber-100 text-amber-900",
+													children: "اليوم! 🎂"
+												}) : isPastWeek ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+													className: "px-2 py-0.5 rounded-md bg-stone-100 text-stone-700",
+													children: formatRelativePast(daysSince)
+												}) : daysUntil <= 7 ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+													className: "px-2 py-0.5 rounded-md bg-emerald-100 text-emerald-800",
+													children: formatRelativeFuture(daysUntil)
 												}) : /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", {
-													className: "text-stone-600",
-													children: [daysUntil, " يوم"]
+													className: "text-stone-500",
+													children: [
+														"بعد ",
+														daysUntil,
+														" يوم"
+													]
 												})
 											}),
 											/* @__PURE__ */ (0, import_jsx_runtime.jsx)("td", {
 												className: "px-3 py-2.5 text-left no-print",
 												children: /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
 													className: "inline-flex items-center gap-1.5",
-													children: [phoneInfo.isValid && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("a", {
+													children: [phoneInfo.isValid && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("a", {
 														href: phoneInfo.telHref,
 														"aria-label": `اتصال بـ ${member.name}`,
-														className: "p-1.5 rounded-lg bg-blue-50 text-blue-700 hover:bg-blue-100",
-														children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Phone, { className: "w-3.5 h-3.5" })
+														className: "inline-flex items-center gap-1 px-2 py-1.5 rounded-lg bg-blue-50 text-blue-700 hover:bg-blue-100 text-xs font-bold",
+														children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(Phone, { className: "w-3.5 h-3.5" }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: "اتصال" })]
 													}), waUrl && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("a", {
 														href: waUrl,
 														target: "_blank",
 														rel: "noopener noreferrer",
+														"aria-label": `تهنئة ${member.name} على واتساب`,
 														className: "inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-emerald-50 text-emerald-800 hover:bg-emerald-100 text-xs font-bold",
-														children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(WhatsAppIcon, { className: "w-3.5 h-3.5" }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: "تهنئة" })]
+														children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(WhatsAppIcon, { className: "w-3.5 h-3.5" }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: "واتساب" })]
 													})]
 												})
 											})
@@ -43882,7 +44982,7 @@ var FamilyNotificationsModal = ({ open, family, setting, alerts, readIds, browse
 								})
 							]
 						}),
-						setting.enabled && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+						(setting.enabled || alerts.length > 0) && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
 							className: "space-y-3 pt-1",
 							children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
 								className: "flex flex-wrap items-center justify-between gap-2",
@@ -43920,8 +45020,8 @@ var FamilyNotificationsModal = ({ open, family, setting, alerts, readIds, browse
 								className: "space-y-2 max-h-72 overflow-y-auto pl-1",
 								children: visibleAlerts.map((item) => {
 									const isRead = readIds.has(item.id);
-									const waUrl = item.phone ? buildWhatsAppUrl(item.phone, item.whatsappMessage) : null;
-									const telPhone = item.phone ? formatPhoneForContacts(item.phone) : "";
+									const phoneInfo = item.phone ? formatPhoneForContacts(item.phone) : null;
+									const waUrl = item.phone ? buildWhatsAppUrl(item.phone, "", item.whatsappMessage) : null;
 									return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
 										className: `rounded-2xl border p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3 transition-colors ${isRead ? "bg-stone-50/70 border-stone-200 opacity-75" : item.kind === "birthday" ? "bg-pink-50/50 border-pink-200" : "bg-amber-50/50 border-amber-200"}`,
 										children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
@@ -43931,19 +45031,30 @@ var FamilyNotificationsModal = ({ open, family, setting, alerts, readIds, browse
 												children: item.kind === "birthday" ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Cake, { className: "w-4 h-4" }) : /* @__PURE__ */ (0, import_jsx_runtime.jsx)(HeartHandshake, { className: "w-4 h-4" })
 											}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
 												className: "min-w-0",
-												children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-													className: "flex flex-wrap items-center gap-2",
-													children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-														className: "text-xs font-extrabold text-stone-900",
-														children: item.title
-													}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-														className: `text-[10px] font-extrabold px-2 py-0.5 rounded-md ${item.kind === "birthday" ? "bg-pink-100 text-pink-800" : item.urgency === "high" ? "bg-red-100 text-red-800" : "bg-amber-100 text-amber-900"}`,
-														children: item.badgeLabel
-													})]
-												}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", {
-													className: "text-[11px] text-stone-600 mt-0.5",
-													children: item.body
-												})]
+												children: [
+													/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+														className: "flex flex-wrap items-center gap-2",
+														children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+															className: "text-xs font-extrabold text-stone-900",
+															children: item.title
+														}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+															className: `text-[10px] font-extrabold px-2 py-0.5 rounded-md ${item.kind === "birthday" ? "bg-pink-100 text-pink-800" : item.urgency === "high" ? "bg-red-100 text-red-800" : "bg-amber-100 text-amber-900"}`,
+															children: item.badgeLabel
+														})]
+													}),
+													/* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", {
+														className: "text-[11px] text-stone-600 mt-0.5",
+														children: item.body
+													}),
+													item.phone?.trim() && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+														className: "mt-1 inline-flex items-center gap-1 text-[11px] text-stone-700 font-bold",
+														children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(Phone, { className: "w-3 h-3 text-stone-400" }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+															dir: "ltr",
+															className: "font-mono-num",
+															children: item.phone.trim()
+														})]
+													})
+												]
 											})]
 										}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
 											className: "flex items-center gap-1.5 shrink-0",
@@ -43955,11 +45066,11 @@ var FamilyNotificationsModal = ({ open, family, setting, alerts, readIds, browse
 													className: "inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-bold transition-colors",
 													children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(WhatsAppIcon, { className: "w-3.5 h-3.5" }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: "واتساب" })]
 												}),
-												telPhone && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("a", {
-													href: `tel:${telPhone}`,
+												phoneInfo?.isValid && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("a", {
+													href: phoneInfo.telHref,
 													"aria-label": `اتصال بـ ${item.memberName}`,
-													className: "p-1.5 rounded-lg border border-stone-200 bg-white hover:bg-stone-100 text-stone-700",
-													children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Phone, { className: "w-3.5 h-3.5" })
+													className: "inline-flex items-center gap-1 px-2 py-1.5 rounded-lg border border-stone-200 bg-white hover:bg-stone-100 text-stone-700 text-[11px] font-bold",
+													children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(Phone, { className: "w-3.5 h-3.5" }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: "اتصال" })]
 												}),
 												!isRead && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
 													type: "button",
@@ -44404,7 +45515,7 @@ var MainRosterTab = ({ family, members, logs, activeDate, highlightedMemberId, o
 							}),
 							/* @__PURE__ */ (0, import_jsx_runtime.jsx)("th", {
 								scope: "col",
-								className: "min-w-[122px] px-2 py-3 text-center text-xs font-bold",
+								className: "min-w-[144px] px-2 py-3 text-center text-xs font-bold",
 								children: "تاريخ الميلاد"
 							}),
 							family.hasAddress && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("th", {
@@ -44511,15 +45622,13 @@ var MainRosterTab = ({ family, members, logs, activeDate, highlightedMemberId, o
 									}),
 									/* @__PURE__ */ (0, import_jsx_runtime.jsx)("td", {
 										className: "px-2 py-2",
-										children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)("input", {
-											type: "text",
-											dir: "ltr",
-											"aria-label": `تاريخ ميلاد ${member.name}`,
-											title: "اختياري — مثال: 15/05/2010 أو 15/05",
+										children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(BirthdayFastInput, {
 											value: member.birthday,
-											placeholder: "DD/MM/YYYY",
-											onChange: (e) => onUpdateMember(member.id, { birthday: e.target.value }),
-											className: "w-full min-w-[106px] bg-transparent px-2 py-1.5 rounded-lg text-center font-mono-num text-xs text-stone-700 border border-transparent hover:border-stone-200 focus:border-amber-500 focus:bg-white focus:outline-none"
+											onChange: (nextVal) => onUpdateMember(member.id, { birthday: nextVal }),
+											stageGroup: family.stageGroup,
+											memberName: member.name,
+											ariaLabel: `تاريخ ميلاد ${member.name}`,
+											variant: "table"
 										})
 									}),
 									family.hasAddress && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("td", {
@@ -64034,7 +65143,7 @@ function le() {
 	}, t.allowFsRead = void 0, t.loadImageFile = t.loadFile;
 }(E.API), function(e) {
 	function r() {
-		return (i.html2canvas ? Promise.resolve(i.html2canvas) : __vitePreload(() => import("./html2canvas-Bfhtpw2R.js").then((m) => /* @__PURE__ */ __toESM(m.default)), [], import.meta.url)).catch(function(t) {
+		return (i.html2canvas ? Promise.resolve(i.html2canvas) : __vitePreload(() => import("./html2canvas-BVhrlHf2.js").then((m) => /* @__PURE__ */ __toESM(m.default)), [], import.meta.url)).catch(function(t) {
 			return Promise.reject(/* @__PURE__ */ new Error("Could not load html2canvas: " + t));
 		}).then(function(t) {
 			return t.default ? t.default : t;
@@ -65201,7 +66310,7 @@ function le() {
 		ignoreAnimation: !0,
 		ignoreDimensions: !0
 	}, d = this;
-	return (i.canvg ? Promise.resolve(i.canvg) : __vitePreload(() => import("./index.es-AK3mhGF1.js"), [], import.meta.url)).catch(function(t) {
+	return (i.canvg ? Promise.resolve(i.canvg) : __vitePreload(() => import("./index.es-BLeihX8s.js"), [], import.meta.url)).catch(function(t) {
 		return Promise.reject(/* @__PURE__ */ new Error("Could not load canvg: " + t));
 	}).then(function(t) {
 		return t.default ? t.default : t;
@@ -69815,7 +70924,7 @@ var VisitationTab = ({ family, members, logs, activeDate, onToggleVisited, onUpd
 	});
 };
 // src/components/FamilyWorkspace.tsx
-var FamilyWorkspace = ({ family, familyMembers, familyLogs, grandTotalMembers, todayIso, activeDate, onActiveDateChange, fontSize, onFontSizeChange, syncStatus, onBackHome, onRefresh, onCustomizeFamily, onOpenAddMember, onUpdateMember, onRequestDeleteMember, onToggleLog, onToggleVisited, onUpdateVisitationNote, onDeleteLog, onImportExcelFile, onExportRosterExcel, onExportJson, onRestoreJsonFile, highlightedMemberId, onHighlightMember, notificationSetting, familyAlerts, readNotifIds, browserPermission, onUpdateNotificationSetting, onRequestBrowserPermission, onSendTestNotification, onMarkNotifRead, onMarkAllNotifRead, onNotifySuccess, onNotifyError }) => {
+var FamilyWorkspace = ({ family, familyMembers, familyLogs, grandTotalMembers, todayIso, activeDate, onActiveDateChange, fontSize, onFontSizeChange, syncStatus, onBackHome, onRefresh, onCustomizeFamily, onOpenAddMember, onUpdateMember, onRequestDeleteMember, onToggleLog, onToggleVisited, onUpdateVisitationNote, onDeleteLog, onImportExcelFile, onExportRosterExcel, onExportJson, onRestoreJsonFile, highlightedMemberId, onHighlightMember, notificationSetting, familyAlerts, readNotifIds, browserPermission, onUpdateNotificationSetting, onRequestBrowserPermission, onSendTestNotification, onMarkNotifRead, onMarkAllNotifRead, onNotifySuccess, onNotifyError, churchTodayBirthdaysCount, onOpenChurchBirthdays }) => {
 	const [activeTab, setActiveTab] = (0, import_react.useState)("roster");
 	const [byDateSelection, setByDateSelection] = (0, import_react.useState)(activeDate);
 	const [searchQuery, setSearchQuery] = (0, import_react.useState)("");
@@ -69887,7 +70996,8 @@ var FamilyWorkspace = ({ family, familyMembers, familyLogs, grandTotalMembers, t
 			id: "birthdays",
 			label: "أعياد الميلاد",
 			icon: Cake,
-			badge: todayBirthdaysCount > 0 ? todayBirthdaysCount : void 0
+			badge: todayBirthdaysCount,
+			badgeTone: todayBirthdaysCount > 0 ? "celebration" : "default"
 		},
 		{
 			id: "today",
@@ -70129,7 +71239,7 @@ var FamilyWorkspace = ({ family, familyMembers, familyLogs, grandTotalMembers, t
 									/* @__PURE__ */ (0, import_jsx_runtime.jsx)(Icon, { className: "w-4 h-4 shrink-0" }),
 									/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: tab.label }),
 									typeof tab.badge === "number" && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-										className: `text-[11px] font-extrabold tabular-nums px-1.5 py-0.5 rounded-md ${active ? "bg-white/20 text-white" : "bg-stone-200/80 text-stone-800"}`,
+										className: `text-[11px] font-extrabold tabular-nums px-1.5 py-0.5 rounded-md ${tab.badgeTone === "celebration" ? active ? "bg-amber-300 text-stone-950" : "bg-rose-600 text-white" : active ? "bg-white/20 text-white" : "bg-stone-200/80 text-stone-800"}`,
 										children: tab.badge
 									})
 								]
@@ -70167,7 +71277,9 @@ var FamilyWorkspace = ({ family, familyMembers, familyLogs, grandTotalMembers, t
 					activeTab === "birthdays" && /* @__PURE__ */ (0, import_jsx_runtime.jsx)(BirthdaysTab, {
 						family,
 						members: familyMembers,
-						todayIso
+						todayIso,
+						churchTodayBirthdaysCount,
+						onOpenChurchBirthdays
 					}),
 					activeTab === "today" && /* @__PURE__ */ (0, import_jsx_runtime.jsx)(AttendanceSheetTab, {
 						family,
@@ -70411,7 +71523,7 @@ var GoogleSheetsModal = ({ open, currentUrl, lastSyncedAt, onClose, onSaveUrl, o
 	});
 };
 // src/components/HomeDashboard.tsx
-var HomeDashboard = ({ families, members, logs, todayIso, isCloudConnected, isSyncing, fontSize, onFontSizeChange, onRefresh, onOpenSettings, onSelectFamily, onCustomizeFamily, onAddFamily, notifPrefs, unreadNotificationsCount, enabledNotifFamiliesCount, onOpenNotificationCenter }) => {
+var HomeDashboard = ({ families, members, logs, todayIso, isCloudConnected, isSyncing, fontSize, onFontSizeChange, onRefresh, onOpenSettings, onSelectFamily, onCustomizeFamily, onAddFamily, notifPrefs, unreadNotificationsCount, enabledNotifFamiliesCount, onOpenNotificationCenter, onOpenChurchBirthdays }) => {
 	const [stageFilter, setStageFilter] = (0, import_react.useState)("all");
 	const stats = (0, import_react.useMemo)(() => {
 		const todayMemberIds = /* @__PURE__ */ new Set();
@@ -70437,12 +71549,17 @@ var HomeDashboard = ({ families, members, logs, todayIso, isCloudConnected, isSy
 				fToday.add(log.memberId);
 			}
 		}
+		const todayBirthdaysAll = computeBirthdays(members, todayIso).filter((b) => b.daysUntil === 0);
+		const perFamilyTodayBirthdays = /* @__PURE__ */ new Map();
+		for (const b of todayBirthdaysAll) perFamilyTodayBirthdays.set(b.member.familyId, (perFamilyTodayBirthdays.get(b.member.familyId) ?? 0) + 1);
 		return {
 			totalMembers: members.length,
 			todayAttendance: todayMemberIds.size,
+			todayBirthdaysTotal: todayBirthdaysAll.length,
 			perFamilyMembers,
 			perFamilyToday,
-			perFamilyDates
+			perFamilyDates,
+			perFamilyTodayBirthdays
 		};
 	}, [
 		members,
@@ -70506,11 +71623,26 @@ var HomeDashboard = ({ families, members, logs, todayIso, isCloudConnected, isSy
 						}),
 						/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
 							type: "button",
+							onClick: onOpenChurchBirthdays,
+							"aria-label": `أعياد الميلاد اليوم في كل الأسر (${stats.todayBirthdaysTotal})`,
+							className: `relative inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border text-xs font-extrabold transition-colors whitespace-nowrap shrink-0 ${stats.todayBirthdaysTotal > 0 ? "border-rose-300 bg-rose-50 text-rose-900 hover:bg-rose-100" : "border-stone-200 bg-white text-stone-700 hover:bg-stone-50"}`,
+							children: [
+								/* @__PURE__ */ (0, import_jsx_runtime.jsx)(Cake, { className: `w-3.5 h-3.5 ${stats.todayBirthdaysTotal > 0 ? "text-rose-600" : "text-amber-700"}` }),
+								/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: "أعياد الميلاد" }),
+								/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+									"data-testid": "home-today-birthdays-count",
+									className: `px-1.5 py-0.5 rounded-md text-[10px] font-black tabular-nums leading-none ${stats.todayBirthdaysTotal > 0 ? "bg-rose-600 text-white" : "bg-stone-200 text-stone-700"}`,
+									children: stats.todayBirthdaysTotal
+								})
+							]
+						}),
+						/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
+							type: "button",
 							onClick: onOpenNotificationCenter,
 							"aria-label": "مركز إشعارات الأسر",
-							className: `relative inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border text-xs font-extrabold transition-colors whitespace-nowrap shrink-0 ${enabledNotifFamiliesCount > 0 ? "border-amber-300 bg-amber-50 text-amber-950 hover:bg-amber-100" : "border-stone-200 bg-white text-stone-700 hover:bg-stone-50"}`,
+							className: `relative inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border text-xs font-extrabold transition-colors whitespace-nowrap shrink-0 ${enabledNotifFamiliesCount > 0 || unreadNotificationsCount > 0 ? "border-amber-300 bg-amber-50 text-amber-950 hover:bg-amber-100" : "border-stone-200 bg-white text-stone-700 hover:bg-stone-50"}`,
 							children: [
-								enabledNotifFamiliesCount > 0 ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(BellRing, { className: "w-3.5 h-3.5 text-amber-700" }) : /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Bell, { className: "w-3.5 h-3.5 text-stone-500" }),
+								enabledNotifFamiliesCount > 0 || unreadNotificationsCount > 0 ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(BellRing, { className: "w-3.5 h-3.5 text-amber-700" }) : /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Bell, { className: "w-3.5 h-3.5 text-stone-500" }),
 								/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
 									className: "hidden sm:inline",
 									children: "الإشعارات"
@@ -70741,14 +71873,22 @@ var HomeDashboard = ({ families, members, logs, todayIso, isCloudConnected, isSy
 										className: "pt-3 border-t border-stone-100 flex items-center justify-between gap-3",
 										children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
 											className: "text-xs text-stone-500 font-medium truncate flex items-center gap-1.5",
-											children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", {
-												className: "truncate",
-												children: [family.hasSpiritualMeans ? "حضور + 4 وسائط روحية" : "سجل حضور وافتقاد", family.hasBirthday ? " · أعياد ميلاد" : ""]
-											}), getFamilyNotificationSetting(notifPrefs, family.id).enabled && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", {
-												title: "إشعارات هذه الأسرة مفعّلة",
-												className: "inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md bg-emerald-50 border border-emerald-200 text-emerald-800 text-[10px] font-bold shrink-0",
-												children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(BellRing, { className: "w-2.5 h-2.5" }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: "إشعارات" })]
-											})]
+											children: [
+												/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", {
+													className: "truncate",
+													children: [family.hasSpiritualMeans ? "حضور + 4 وسائط روحية" : "سجل حضور وافتقاد", family.hasBirthday ? " · أعياد ميلاد" : ""]
+												}),
+												getFamilyNotificationSetting(notifPrefs, family.id).enabled && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", {
+													title: "إشعارات هذه الأسرة مفعّلة",
+													className: "inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md bg-emerald-50 border border-emerald-200 text-emerald-800 text-[10px] font-bold shrink-0",
+													children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(BellRing, { className: "w-2.5 h-2.5" }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: "إشعارات" })]
+												}),
+												(stats.perFamilyTodayBirthdays.get(family.id) ?? 0) > 0 && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", {
+													title: "أعياد ميلاد اليوم في هذه الأسرة",
+													className: "inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md bg-rose-50 border border-rose-200 text-rose-800 text-[10px] font-extrabold shrink-0 tabular-nums",
+													children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(Cake, { className: "w-2.5 h-2.5" }), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", { children: [stats.perFamilyTodayBirthdays.get(family.id), " اليوم"] })]
+												})
+											]
 										}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
 											type: "button",
 											onClick: () => onSelectFamily(family.id),
@@ -70795,10 +71935,10 @@ var NotificationCenterModal = ({ open, families, prefs, alerts, readIds, browser
 						children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("h2", {
 							id: "notif-center-title",
 							className: "text-lg font-extrabold truncate",
-							children: "مركز إشعارات الأسر المفعّلة"
+							children: "مركز الإشعارات والتنبيهات"
 						}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", {
 							className: "text-xs text-stone-300 truncate",
-							children: "تظهر هنا تنبيهات أعياد الميلاد والافتقاد فقط للأسر التي فعّلت إشعاراتها على هذا الجهاز"
+							children: "تنبيهات أعياد ميلاد اليوم في كل الأسر تلقائياً + تنبيهات الافتقاد للأسر المفعّلة"
 						})]
 					})]
 				}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
@@ -70860,7 +72000,7 @@ var NotificationCenterModal = ({ open, families, prefs, alerts, readIds, browser
 							children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: f.name }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)(ArrowLeft, { className: "w-3 h-3 text-stone-400" })]
 						}, f.id))
 					})]
-				}), enabledFamilies.length > 0 && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+				}), (enabledFamilies.length > 0 || alerts.length > 0) && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
 					className: "flex flex-wrap items-center justify-between gap-2",
 					children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
 						className: "flex items-center gap-1.5",
@@ -70896,8 +72036,8 @@ var NotificationCenterModal = ({ open, families, prefs, alerts, readIds, browser
 					className: "space-y-2.5 max-h-96 overflow-y-auto pl-1",
 					children: visibleAlerts.map((item) => {
 						const isRead = readIds.has(item.id);
-						const waUrl = item.phone ? buildWhatsAppUrl(item.phone, item.whatsappMessage) : null;
-						const telPhone = item.phone ? formatPhoneForContacts(item.phone) : "";
+						const phoneInfo = item.phone ? formatPhoneForContacts(item.phone) : null;
+						const waUrl = item.phone ? buildWhatsAppUrl(item.phone, "", item.whatsappMessage) : null;
 						return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
 							className: `rounded-2xl border p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3 ${isRead ? "bg-stone-50/70 border-stone-200 opacity-75" : item.kind === "birthday" ? "bg-pink-50/50 border-pink-200" : "bg-amber-50/50 border-amber-200"}`,
 							children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
@@ -70907,26 +72047,37 @@ var NotificationCenterModal = ({ open, families, prefs, alerts, readIds, browser
 									children: item.kind === "birthday" ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Cake, { className: "w-4 h-4" }) : /* @__PURE__ */ (0, import_jsx_runtime.jsx)(HeartHandshake, { className: "w-4 h-4" })
 								}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
 									className: "min-w-0",
-									children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-										className: "flex flex-wrap items-center gap-2",
-										children: [
-											/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-												className: "text-xs font-extrabold text-stone-900",
-												children: item.title
-											}),
-											/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-												className: "text-[10px] font-extrabold px-2 py-0.5 rounded-md bg-white border border-stone-200 text-stone-700",
-												children: item.familyName
-											}),
-											/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-												className: `text-[10px] font-extrabold px-2 py-0.5 rounded-md ${item.kind === "birthday" ? "bg-pink-100 text-pink-800" : item.urgency === "high" ? "bg-red-100 text-red-800" : "bg-amber-100 text-amber-900"}`,
-												children: item.badgeLabel
-											})
-										]
-									}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", {
-										className: "text-[11px] text-stone-600 mt-0.5",
-										children: item.body
-									})]
+									children: [
+										/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+											className: "flex flex-wrap items-center gap-2",
+											children: [
+												/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+													className: "text-xs font-extrabold text-stone-900",
+													children: item.title
+												}),
+												/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+													className: "text-[10px] font-extrabold px-2 py-0.5 rounded-md bg-white border border-stone-200 text-stone-700",
+													children: item.familyName
+												}),
+												/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+													className: `text-[10px] font-extrabold px-2 py-0.5 rounded-md ${item.kind === "birthday" ? "bg-pink-100 text-pink-800" : item.urgency === "high" ? "bg-red-100 text-red-800" : "bg-amber-100 text-amber-900"}`,
+													children: item.badgeLabel
+												})
+											]
+										}),
+										/* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", {
+											className: "text-[11px] text-stone-600 mt-0.5",
+											children: item.body
+										}),
+										item.phone?.trim() && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+											className: "mt-1 inline-flex items-center gap-1 text-[11px] text-stone-700 font-bold",
+											children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(Phone, { className: "w-3 h-3 text-stone-400" }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+												dir: "ltr",
+												className: "font-mono-num",
+												children: item.phone.trim()
+											})]
+										})
+									]
 								})]
 							}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
 								className: "flex items-center gap-1.5 shrink-0",
@@ -70938,11 +72089,11 @@ var NotificationCenterModal = ({ open, families, prefs, alerts, readIds, browser
 										className: "inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-bold",
 										children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(WhatsAppIcon, { className: "w-3.5 h-3.5" }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: "واتساب" })]
 									}),
-									telPhone && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("a", {
-										href: `tel:${telPhone}`,
+									phoneInfo?.isValid && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("a", {
+										href: phoneInfo.telHref,
 										"aria-label": `اتصال بـ ${item.memberName}`,
-										className: "p-1.5 rounded-lg border border-stone-200 bg-white hover:bg-stone-100 text-stone-700",
-										children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Phone, { className: "w-3.5 h-3.5" })
+										className: "inline-flex items-center gap-1 px-2 py-1.5 rounded-lg border border-stone-200 bg-white hover:bg-stone-100 text-stone-700 text-[11px] font-bold",
+										children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(Phone, { className: "w-3.5 h-3.5" }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: "اتصال" })]
 									}),
 									/* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
 										type: "button",
@@ -71088,6 +72239,7 @@ function App() {
 	const [settingsOpen, setSettingsOpen] = (0, import_react.useState)(false);
 	const [addMemberOpen, setAddMemberOpen] = (0, import_react.useState)(false);
 	const [notifCenterOpen, setNotifCenterOpen] = (0, import_react.useState)(false);
+	const [churchBirthdaysOpen, setChurchBirthdaysOpen] = (0, import_react.useState)(false);
 	const [customizeModal, setCustomizeModal] = (0, import_react.useState)({
 		open: false,
 		family: null
@@ -71107,7 +72259,7 @@ function App() {
 	dbRef.current = db;
 	const syncUrlRef = (0, import_react.useRef)(syncConfig.scriptUrl);
 	syncUrlRef.current = syncConfig.scriptUrl;
-	const todayIso = getTodayIsoDate();
+	const todayIso = (0, import_react.useMemo)(() => getTodayIsoDate(), [notifTick]);
 	const pushToast = (0, import_react.useCallback)((type, message) => {
 		const id = `t_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
 		setToasts((prev) => [...prev.slice(-3), {
@@ -71606,6 +72758,11 @@ function App() {
 		setSyncStatus("saved");
 		pushToast("info", "تم التحويل إلى الوضع المحلي.");
 	};
+	const todayChurchBirthdayAlerts = (0, import_react.useMemo)(() => computeDailyTodayBirthdayAlerts(db.families, db.members, todayIso), [
+		db.families,
+		db.members,
+		todayIso
+	]);
 	const enabledNotifications = (0, import_react.useMemo)(() => computeEnabledNotifications(db.families, db.members, db.logs, todayIso, notifPrefs), [
 		db.families,
 		db.members,
@@ -71614,28 +72771,47 @@ function App() {
 		notifPrefs,
 		notifTick
 	]);
-	const unreadNotificationsCount = (0, import_react.useMemo)(() => enabledNotifications.filter((n) => !readNotifIds.has(n.id)).length, [enabledNotifications, readNotifIds]);
+	const allActiveNotifications = (0, import_react.useMemo)(() => mergeNotificationLists(todayChurchBirthdayAlerts, enabledNotifications), [todayChurchBirthdayAlerts, enabledNotifications]);
+	const unreadNotificationsCount = (0, import_react.useMemo)(() => allActiveNotifications.filter((n) => !readNotifIds.has(n.id)).length, [allActiveNotifications, readNotifIds]);
 	const enabledNotifFamiliesCount = (0, import_react.useMemo)(() => db.families.filter((f) => getFamilyNotificationSetting(notifPrefs, f.id).enabled).length, [db.families, notifPrefs]);
-	const selectedFamilyAlerts = (0, import_react.useMemo)(() => selectedFamily ? enabledNotifications.filter((n) => n.familyId === selectedFamily.id) : [], [enabledNotifications, selectedFamily]);
+	const selectedFamilyAlerts = (0, import_react.useMemo)(() => selectedFamily ? allActiveNotifications.filter((n) => n.familyId === selectedFamily.id) : [], [allActiveNotifications, selectedFamily]);
 	(0, import_react.useEffect)(() => {
-		if (enabledNotifications.length === 0) return;
+		if (allActiveNotifications.length === 0) return;
 		const sent = loadSentBrowserNotifIds();
-		const unsent = enabledNotifications.filter((n) => !sent.has(n.id) && !readNotifIds.has(n.id));
+		const unsent = allActiveNotifications.filter((n) => !sent.has(n.id) && !readNotifIds.has(n.id));
 		if (unsent.length === 0) return;
-		const birthdays = unsent.filter((n) => n.kind === "birthday");
-		const visitations = unsent.filter((n) => n.kind === "visitation");
-		const summaryParts = [];
-		if (birthdays.length > 0) summaryParts.push(`${birthdays.length} عيد ميلاد`);
-		if (visitations.length > 0) summaryParts.push(`${visitations.length} حالة افتقاد`);
-		const summaryTitle = `تنبيهات أسر كنيسة مارجرجس (${unsent.length})`;
-		const firstItem = unsent[0];
-		const summaryBody = unsent.length === 1 ? `${firstItem.title} — ${firstItem.body}` : `لديك ${summaryParts.join(" و")} في الأسر المفعّلة — أبرزها: ${firstItem.title}`;
+		const todayBirthdays = unsent.filter((n) => n.kind === "birthday" && n.badgeLabel.includes("اليوم"));
+		const otherAlerts = unsent.filter((n) => !(n.kind === "birthday" && n.badgeLabel.includes("اليوم")));
+		let summaryTitle = `تنبيهات أسر كنيسة مارجرجس (${unsent.length})`;
+		let summaryBody = "";
+		if (todayBirthdays.length > 0 && otherAlerts.length === 0) {
+			if (todayBirthdays.length === 1) {
+				summaryTitle = todayBirthdays[0].title;
+				summaryBody = todayBirthdays[0].body;
+			} else {
+				const names = todayBirthdays.slice(0, 3).map((b) => b.memberName).join("، ");
+				const more = todayBirthdays.length > 3 ? ` وآخرين (${todayBirthdays.length})` : "";
+				summaryTitle = `الليلة أعياد ميلاد في الكنيسة (${todayBirthdays.length}) 🎂`;
+				summaryBody = `الليلة عيد ميلاد ${names}${more} — افتح قائمة أعياد الميلاد لتهنئتهم الآن!`;
+			}
+		} else if (todayBirthdays.length > 0) {
+			summaryTitle = `${todayBirthdays[0].title} وتنبيهات أخرى (${unsent.length})`;
+			summaryBody = `الليلة عيد ميلاد ${todayBirthdays.map((b) => b.memberName).slice(0, 2).join(" و")}، بالإضافة إلى ${otherAlerts.length} تنبيه متابعة وافتقاد.`;
+		} else {
+			const birthdays = unsent.filter((n) => n.kind === "birthday");
+			const visitations = unsent.filter((n) => n.kind === "visitation");
+			const summaryParts = [];
+			if (birthdays.length > 0) summaryParts.push(`${birthdays.length} عيد ميلاد`);
+			if (visitations.length > 0) summaryParts.push(`${visitations.length} حالة افتقاد`);
+			const firstItem = unsent[0];
+			summaryBody = unsent.length === 1 ? `${firstItem.title} — ${firstItem.body}` : `لديك ${summaryParts.join(" و")} في الأسر المفعّلة — أبرزها: ${firstItem.title}`;
+		}
 		pushToast("info", `${summaryTitle}: ${summaryBody}`);
 		if (getBrowserNotificationStatus() === "granted") dispatchBrowserNotification(summaryTitle, summaryBody, `stgeorge-digest-${todayIso}`);
 		for (const item of unsent) sent.add(item.id);
 		saveSentBrowserNotifIds(sent);
 	}, [
-		enabledNotifications,
+		allActiveNotifications,
 		readNotifIds,
 		todayIso,
 		pushToast
@@ -71733,7 +72909,9 @@ function App() {
 			onMarkNotifRead: handleMarkNotifRead,
 			onMarkAllNotifRead: handleMarkAllNotifRead,
 			onNotifySuccess: (msg) => pushToast("success", msg),
-			onNotifyError: (msg) => pushToast("error", msg)
+			onNotifyError: (msg) => pushToast("error", msg),
+			churchTodayBirthdaysCount: todayChurchBirthdayAlerts.length,
+			onOpenChurchBirthdays: () => setChurchBirthdaysOpen(true)
 		}) : /* @__PURE__ */ (0, import_jsx_runtime.jsx)(HomeDashboard, {
 			families: db.families,
 			members: db.members,
@@ -71763,13 +72941,28 @@ function App() {
 			notifPrefs,
 			unreadNotificationsCount,
 			enabledNotifFamiliesCount,
-			onOpenNotificationCenter: () => setNotifCenterOpen(true)
+			onOpenNotificationCenter: () => setNotifCenterOpen(true),
+			onOpenChurchBirthdays: () => setChurchBirthdaysOpen(true)
+		}),
+		/* @__PURE__ */ (0, import_jsx_runtime.jsx)(ChurchBirthdaysModal, {
+			open: churchBirthdaysOpen,
+			families: db.families,
+			members: db.members,
+			todayIso,
+			onOpenFamily: (id) => {
+				setSelectedFamilyId(id);
+				window.scrollTo({
+					top: 0,
+					behavior: "instant"
+				});
+			},
+			onClose: () => setChurchBirthdaysOpen(false)
 		}),
 		/* @__PURE__ */ (0, import_jsx_runtime.jsx)(NotificationCenterModal, {
 			open: notifCenterOpen,
 			families: db.families,
 			prefs: notifPrefs,
-			alerts: enabledNotifications,
+			alerts: allActiveNotifications,
 			readIds: readNotifIds,
 			browserPermission,
 			onRequestBrowserPermission: handleRequestBrowserPermission,

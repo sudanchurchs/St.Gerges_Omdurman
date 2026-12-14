@@ -80,6 +80,8 @@ interface Props {
   onMarkAllNotifRead: (ids: string[]) => void;
   onNotifySuccess: (msg: string) => void;
   onNotifyError: (msg: string) => void;
+  churchTodayBirthdaysCount: number;
+  onOpenChurchBirthdays: () => void;
 }
 
 export const FamilyWorkspace: React.FC<Props> = ({
@@ -120,6 +122,8 @@ export const FamilyWorkspace: React.FC<Props> = ({
   onMarkAllNotifRead,
   onNotifySuccess,
   onNotifyError,
+  churchTodayBirthdaysCount,
+  onOpenChurchBirthdays,
 }) => {
   const [activeTab, setActiveTab] = useState<WorkspaceTab>('roster');
   const [byDateSelection, setByDateSelection] = useState<string>(activeDate);
@@ -199,6 +203,7 @@ export const FamilyWorkspace: React.FC<Props> = ({
     label: string;
     icon: React.FC<{ className?: string }>;
     badge?: number;
+    badgeTone?: 'celebration' | 'default';
   }> = [
     { id: 'roster', label: 'السجل الرئيسي', icon: Table2 },
     { id: 'visitation', label: 'الافتقاد والمتابعة', icon: HeartHandshake },
@@ -206,7 +211,8 @@ export const FamilyWorkspace: React.FC<Props> = ({
       id: 'birthdays',
       label: 'أعياد الميلاد',
       icon: Cake,
-      badge: todayBirthdaysCount > 0 ? todayBirthdaysCount : undefined,
+      badge: todayBirthdaysCount,
+      badgeTone: todayBirthdaysCount > 0 ? 'celebration' : 'default',
     },
     {
       id: 'today',
@@ -473,7 +479,13 @@ export const FamilyWorkspace: React.FC<Props> = ({
                   {typeof tab.badge === 'number' && (
                     <span
                       className={`text-[11px] font-extrabold tabular-nums px-1.5 py-0.5 rounded-md ${
-                        active ? 'bg-white/20 text-white' : 'bg-stone-200/80 text-stone-800'
+                        tab.badgeTone === 'celebration'
+                          ? active
+                            ? 'bg-amber-300 text-stone-950'
+                            : 'bg-rose-600 text-white'
+                          : active
+                            ? 'bg-white/20 text-white'
+                            : 'bg-stone-200/80 text-stone-800'
                       }`}
                     >
                       {tab.badge}
@@ -518,7 +530,13 @@ export const FamilyWorkspace: React.FC<Props> = ({
         )}
 
         {activeTab === 'birthdays' && (
-          <BirthdaysTab family={family} members={familyMembers} todayIso={todayIso} />
+          <BirthdaysTab
+            family={family}
+            members={familyMembers}
+            todayIso={todayIso}
+            churchTodayBirthdaysCount={churchTodayBirthdaysCount}
+            onOpenChurchBirthdays={onOpenChurchBirthdays}
+          />
         )}
 
         {activeTab === 'today' && (

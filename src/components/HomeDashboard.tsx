@@ -3,6 +3,7 @@ import {
   ArrowLeft,
   Bell,
   BellRing,
+  Cake,
   Cloud,
   CloudOff,
   Plus,
@@ -21,6 +22,7 @@ import type {
   NotificationPreferencesMap,
 } from '../types';
 import { formatArabicDateFull } from '../utils/arabic';
+import { computeBirthdays } from '../utils/attendanceLogic';
 import { getFamilyNotificationSetting } from '../utils/notifications';
 import { FAMILY_THEMES, STAGE_LABELS } from '../utils/themes';
 import { CHURCH_PATRON_IMAGE } from '../data/initialFamilies';
@@ -44,6 +46,7 @@ interface Props {
   unreadNotificationsCount: number;
   enabledNotifFamiliesCount: number;
   onOpenNotificationCenter: () => void;
+  onOpenChurchBirthdays: () => void;
 }
 
 export const HomeDashboard: React.FC<Props> = ({
@@ -64,6 +67,7 @@ export const HomeDashboard: React.FC<Props> = ({
   unreadNotificationsCount,
   enabledNotifFamiliesCount,
   onOpenNotificationCenter,
+  onOpenChurchBirthdays,
 }) => {
   const [stageFilter, setStageFilter] = useState<'all' | MinistryStage>('all');
 
@@ -97,12 +101,23 @@ export const HomeDashboard: React.FC<Props> = ({
       }
     }
 
+    const todayBirthdaysAll = computeBirthdays(members, todayIso).filter((b) => b.daysUntil === 0);
+    const perFamilyTodayBirthdays = new Map<string, number>();
+    for (const b of todayBirthdaysAll) {
+      perFamilyTodayBirthdays.set(
+        b.member.familyId,
+        (perFamilyTodayBirthdays.get(b.member.familyId) ?? 0) + 1
+      );
+    }
+
     return {
       totalMembers: members.length,
       todayAttendance: todayMemberIds.size,
+      todayBirthdaysTotal: todayBirthdaysAll.length,
       perFamilyMembers,
       perFamilyToday,
       perFamilyDates,
+      perFamilyTodayBirthdays,
     };
   }, [members, logs, todayIso]);
 
@@ -191,15 +206,43 @@ export const HomeDashboard: React.FC<Props> = ({
 
             <button
               type="button"
+              onClick={onOpenChurchBirthdays}
+              aria-label={`أعياد الميلاد اليوم في كل الأسر (${stats.todayBirthdaysTotal})`}
+              className={`relative inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border text-xs font-extrabold transition-colors whitespace-nowrap shrink-0 ${
+                stats.todayBirthdaysTotal > 0
+                  ? 'border-rose-300 bg-rose-50 text-rose-900 hover:bg-rose-100'
+                  : 'border-stone-200 bg-white text-stone-700 hover:bg-stone-50'
+              }`}
+            >
+              <Cake
+                className={`w-3.5 h-3.5 ${
+                  stats.todayBirthdaysTotal > 0 ? 'text-rose-600' : 'text-amber-700'
+                }`}
+              />
+              <span>أعياد الميلاد</span>
+              <span
+                data-testid="home-today-birthdays-count"
+                className={`px-1.5 py-0.5 rounded-md text-[10px] font-black tabular-nums leading-none ${
+                  stats.todayBirthdaysTotal > 0
+                    ? 'bg-rose-600 text-white'
+                    : 'bg-stone-200 text-stone-700'
+                }`}
+              >
+                {stats.todayBirthdaysTotal}
+              </span>
+            </button>
+
+            <button
+              type="button"
               onClick={onOpenNotificationCenter}
               aria-label="مركز إشعارات الأسر"
               className={`relative inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border text-xs font-extrabold transition-colors whitespace-nowrap shrink-0 ${
-                enabledNotifFamiliesCount > 0
+                enabledNotifFamiliesCount > 0 || unreadNotificationsCount > 0
                   ? 'border-amber-300 bg-amber-50 text-amber-950 hover:bg-amber-100'
                   : 'border-stone-200 bg-white text-stone-700 hover:bg-stone-50'
               }`}
             >
-              {enabledNotifFamiliesCount > 0 ? (
+              {enabledNotifFamiliesCount > 0 || unreadNotificationsCount > 0 ? (
                 <BellRing className="w-3.5 h-3.5 text-amber-700" />
               ) : (
                 <Bell className="w-3.5 h-3.5 text-stone-500" />
@@ -429,6 +472,15 @@ export const HomeDashboard: React.FC<Props> = ({
                         >
                           <BellRing className="w-2.5 h-2.5" />
                           <span>إشعارات</span>
+                        </span>
+                      )}
+                      {(stats.perFamilyTodayBirthdays.get(family.id) ?? 0) > 0 && (
+                        <span
+                          title="أعياد ميلاد اليوم في هذه الأسرة"
+                          className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md bg-rose-50 border border-rose-200 text-rose-800 text-[10px] font-extrabold shrink-0 tabular-nums"
+                        >
+                          <Cake className="w-2.5 h-2.5" />
+                          <span>{stats.perFamilyTodayBirthdays.get(family.id)} اليوم</span>
                         </span>
                       )}
                     </div>

@@ -106,16 +106,21 @@ export function computeFamilyNotifications(
         return toIsoDate(dt.getUTCFullYear(), dt.getUTCMonth() + 1, dt.getUTCDate());
       })();
       const title = isToday
-        ? `عيد ميلاد اليوم: ${b.member.name}`
+        ? `الليلة عيد ميلاد ${b.member.name} 🎂`
         : `عيد ميلاد قريب: ${b.member.name}`;
       const badgeLabel = isToday
         ? 'اليوم 🎂'
         : b.daysUntil === 1
           ? 'غداً 🎂'
           : `بعد ${b.daysUntil} أيام`;
-      const agePart = b.turningAge !== null ? ` (يتم ${b.turningAge} سنة)` : '';
+      const agePart =
+        b.turningAge !== null
+          ? isToday
+            ? ` — يُتم اليوم ${b.turningAge} عاماً`
+            : ` — سيُتم ${b.turningAge} عاماً`
+          : '';
       const body = isToday
-        ? `اليوم عيد ميلاد ${b.member.name} في ${family.name}${agePart}. تذكر تهنئته!`
+        ? `الليلة عيد ميلاد ${b.member.name} في ${family.name}${agePart}. تواصل معه لتهنئته!`
         : `عيد ميلاد ${b.member.name} في ${family.name} يوم ${formatArabicDateShort(nextBirthdayIso)}${agePart}.`;
 
       items.push({
@@ -230,6 +235,78 @@ export function computeEnabledNotifications(
     }
     if (a.kind !== b.kind) return a.kind === 'birthday' ? -1 : 1;
     return a.familyName.localeCompare(b.familyName, 'ar');
+  });
+}
+
+/**
+ * Computes automatic daily birthday alerts for EVERY member whose birthday is TODAY
+ * across ALL families, so servants are notified automatically each day someone celebrates.
+ */
+export function computeDailyTodayBirthdayAlerts(
+  families: FamilyConfig[],
+  members: Member[],
+  todayIso: string
+): AppNotificationItem[] {
+  const familyById = new Map(families.map((f) => [f.id, f]));
+  const birthdays = computeBirthdays(members, todayIso).filter((b) => b.daysUntil === 0);
+  const alerts: AppNotificationItem[] = [];
+
+  for (const b of birthdays) {
+    const family = familyById.get(b.member.familyId);
+    if (!family) continue;
+    const agePart = b.turningAge !== null ? ` — يُتم اليوم ${b.turningAge} عاماً` : '';
+    alerts.push({
+      id: `bday:${family.id}:${b.member.id}:${todayIso}`,
+      familyId: family.id,
+      familyName: family.name,
+      familyTheme: family.theme,
+      memberId: b.member.id,
+      memberName: b.member.name,
+      phone: b.member.phone,
+      kind: 'birthday',
+      urgency: 'high',
+      title: `الليلة عيد ميلاد ${b.member.name} 🎂`,
+      body: `الليلة عيد ميلاد ${b.member.name} في ${family.name}${agePart}. تواصل معه الآن لتهنئته!`,
+      badgeLabel: 'اليوم 🎂',
+      dateKey: todayIso,
+      whatsappMessage: `كل سنة وأنت طيب يا ${b.member.name} 🎂🎉 نتمنى لك عاماً مباركاً مليئاً بالفرح والنعمة — خدام ${family.name} بكنيسة الشهيد العظيم مارجرجس بأم درمان.`,
+    });
+  }
+
+  return alerts.sort(
+    (a, b) =>
+      a.familyName.localeCompare(b.familyName, 'ar') ||
+      a.memberName.localeCompare(b.memberName, 'ar')
+  );
+}
+
+/**
+ * Merges two notification lists cleanly without duplicates (by `id`), sorting
+ * high-urgency & birthday notifications first.
+ */
+export function mergeNotificationLists(
+  primary: AppNotificationItem[],
+  secondary: AppNotificationItem[]
+): AppNotificationItem[] {
+  const map = new Map<string, AppNotificationItem>();
+  for (const item of primary) {
+    map.set(item.id, item);
+  }
+  for (const item of secondary) {
+    if (!map.has(item.id)) {
+      map.set(item.id, item);
+    }
+  }
+  const urgencyRank = { high: 0, medium: 1, normal: 2 };
+  return Array.from(map.values()).sort((a, b) => {
+    if (urgencyRank[a.urgency] !== urgencyRank[b.urgency]) {
+      return urgencyRank[a.urgency] - urgencyRank[b.urgency];
+    }
+    if (a.kind !== b.kind) return a.kind === 'birthday' ? -1 : 1;
+    return (
+      a.familyName.localeCompare(b.familyName, 'ar') ||
+      a.memberName.localeCompare(b.memberName, 'ar')
+    );
   });
 }
 

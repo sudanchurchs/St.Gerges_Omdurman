@@ -15,9 +15,17 @@ import {
   getAbsentMembers,
   mergeWithTombstones,
   parseBirthdayString,
+  partitionBirthdaysByWindow,
 } from './attendanceLogic';
 import { sanitizeFamily, sanitizeSpreadsheetCell, validateAppsScriptUrl } from './security';
 import { GOOGLE_APPS_SCRIPT_CODE } from './googleSheets';
+import {
+  composeBirthdayValue,
+  formatBirthdayArabicPreview,
+  formatBirthdayTyping,
+  getDaysInMonth,
+  getSuggestedBirthYears,
+} from './birthdayInput';
 import {
   extractRosterAndAttendanceFromMatrix,
   isAttendanceMarkCell,
@@ -26,9 +34,11 @@ import {
 import { createInitialDatabase } from '../data/initialFamilies';
 import { buildPdfPeriodRange, buildPdfReportData } from './pdfReport';
 import {
+  computeDailyTodayBirthdayAlerts,
   computeEnabledNotifications,
   computeFamilyNotifications,
   createDefaultFamilyNotificationSetting,
+  mergeNotificationLists,
 } from './notifications';
 import type { AttendanceLog, Member, Tombstone } from '../types';
 
@@ -450,5 +460,122 @@ test('universal optional birthdays work in all families with Arabic digits & App
   assert.equal(GOOGLE_APPS_SCRIPT_CODE.includes('formatCellAsString'), true);
   assert.equal(GOOGLE_APPS_SCRIPT_CODE.includes("scriptVersion', value: '2.0'"), true);
 });
+
+test('fast birthday auto-formatter and quick picker helpers handle single-digit months (1-9), Arabic digits, leap years, and stage presets', () => {
+  // Single-digit months (1..9 without leading zero!) work smoothly with or without slashes
+  assert.equal(formatBirthdayTyping('15', '1'), '15/');
+  assert.equal(formatBirthdayTyping('15/5', '15/'), '15/5/'); // single digit 2..9 auto-advances
+  assert.equal(formatBirthdayTyping('15/5//', '15/5/'), '15/5/'); // manual slash doesn't duplicate
+  assert.equal(formatBirthdayTyping('15/5', '15/5/'), '15/5'); // backspace removes slash cleanly
+  assert.equal(formatBirthdayTyping('15/5/2010', '15/5/201'), '15/5/2010');
+  assert.equal(formatBirthdayTyping('15/1/2010', '15/1/201'), '15/1/2010');
+  assert.equal(formatBirthdayTyping('1552010', ''), '15/5/2010');
+  assert.equal(formatBirthdayTyping('1512010', ''), '15/1/2010');
+  assert.equal(formatBirthdayTyping('562011', ''), '5/6/2011');
+  assert.equal(formatBirthdayTyping('١٥/٥/٢٠١٠', ''), '15/5/2010');
+  assert.equal(formatBirthdayTyping('١٥٥٢٠١٠', ''), '15/5/2010');
+
+  // Two-digit zero-padded & 10-12 months ALSO remain 100% supported
+  assert.equal(formatBirthdayTyping('15052010', ''), '15/05/2010');
+  assert.equal(formatBirthdayTyping('١٤١٢٢٠١٨', ''), '14/12/2018');
+  assert.equal(formatBirthdayTyping('5/12/2010', '5/12/201'), '5/12/2010');
+
+  // Trailing slash from day+single-digit-month (e.g. "15/5/") parses cleanly as May 15!
+  assert.deepEqual(parseBirthdayString('15/5/'), { day: 15, month: 5, year: null });
+  assert.deepEqual(parseBirthdayString('15/1/2010'), { day: 15, month: 1, year: 2010 });
+  assert.deepEqual(parseBirthdayString('5/9/2014'), { day: 5, month: 9, year: 2014 });
+
+  // Exact calendar day limits, leap-year clamping, and clean unpadded D/M/YYYY composition
+  assert.equal(getDaysInMonth(2, 2024), 29);
+  assert.equal(getDaysInMonth(2, 2023), 28);
+  assert.equal(getDaysInMonth(2, null), 29);
+  assert.equal(composeBirthdayValue(31, 2, 2023), '28/2/2023');
+  assert.equal(composeBirthdayValue(5, 4, null), '5/4');
+  assert.equal(composeBirthdayValue(15, 5, 2010), '15/5/2010');
+  assert.equal(formatBirthdayArabicPreview(14, 12, 2018), '14 ديسمبر 2018');
+  assert.equal(formatBirthdayArabicPreview(15, 5, null), '15 مايو');
+
+  // Stage-tailored one-tap birth year suggestions
+  const elemYears = getSuggestedBirthYears('elementary', 2026);
+  const youthYears = getSuggestedBirthYears('youth_school', 2026);
+  assert.equal(elemYears.includes(2019), true);
+  assert.equal(youthYears.includes(2011), true);
+});
+
+test('birthday windows accurately separate today, past week, and next week across year boundaries and generate daily alerts', () => {
+  const db = createInitialDatabase();
+  const makeMember = (id: string, familyId: string, name: string, birthday: string, phone = '0912345678'): Member => ({
+    id,
+    familyId,
+    name,
+    phone,
+    address: '',
+    birthday,
+    notes: '',
+    visitationNote: '',
+    visitedAt: null,
+    createdAt: '2026-01-01T00:00:00Z',
+    updatedAt: '2026-01-01T00:00:00Z',
+  });
+
+  // Standard mid-December date (2026-12-14)
+  const sampleMembers: Member[] = [
+    makeMember('b_today', 'highschool', 'بيشوي اليوم', '14/12/2011', '0912345678'),
+    makeMember('b_today2', 'prep', 'مارينا اليوم', '14/12/2013', '0922334455'),
+    makeMember('b_past', 'highschool', 'كيرلس قبل 4 أيام', '10/12/2012', '0911223344'),
+    makeMember('b_next', 'highschool', 'مريم بعد 4 أيام', '18/12/2010', '0919876543'),
+    makeMember('b_far', 'highschool', 'مينا بعيد', '15/5/2011', '0910000000'),
+  ];
+
+  const entries = computeBirthdays(sampleMembers, '2026-12-14');
+  const win = partitionBirthdaysByWindow(entries);
+
+  assert.equal(win.today.length, 2);
+  assert.equal(win.today.find((e) => e.member.id === 'b_today')?.turningAge, 15);
+  assert.equal(win.today.find((e) => e.member.id === 'b_today')?.completedAge, 15);
+
+  assert.equal(win.pastWeek.length, 1);
+  assert.equal(win.pastWeek[0].member.id, 'b_past');
+  assert.equal(win.pastWeek[0].daysSince, 4);
+  assert.equal(win.pastWeek[0].completedAge, 14);
+
+  assert.equal(win.nextWeek.length, 1);
+  assert.equal(win.nextWeek[0].member.id, 'b_next');
+  assert.equal(win.nextWeek[0].daysUntil, 4);
+  assert.equal(win.nextWeek[0].turningAge, 16);
+
+  // Year boundary wrap test: Jan 3, 2026 looking back to Dec 30, 2010 (4 days ago, completed age 15)
+  const wrapMembers: Member[] = [
+    makeMember('w_dec', 'highschool', 'أبانوب نهاية ديسمبر', '30/12/2010'),
+    makeMember('w_jan', 'highschool', 'يوستينا بداية يناير', '3/1/2011'),
+  ];
+  const jan3Win = partitionBirthdaysByWindow(computeBirthdays(wrapMembers, '2026-01-03'));
+  assert.equal(jan3Win.today.length, 1);
+  assert.equal(jan3Win.today[0].member.id, 'w_jan');
+  assert.equal(jan3Win.today[0].turningAge, 15);
+  assert.equal(jan3Win.pastWeek.length, 1);
+  assert.equal(jan3Win.pastWeek[0].member.id, 'w_dec');
+  assert.equal(jan3Win.pastWeek[0].daysSince, 4);
+  assert.equal(jan3Win.pastWeek[0].completedAge, 15);
+
+  // Year boundary wrap forward: Dec 29, 2026 looking forward to Jan 3, 2011 (5 days ahead, turning age 16)
+  const dec29Win = partitionBirthdaysByWindow(computeBirthdays(wrapMembers, '2026-12-29'));
+  assert.equal(dec29Win.nextWeek.length, 2);
+  const janEntry = dec29Win.nextWeek.find((e) => e.member.id === 'w_jan')!;
+  assert.equal(janEntry.daysUntil, 5);
+  assert.equal(janEntry.turningAge, 16);
+
+  // Automatic daily today-birthday alerts fire across ALL families & deduplicate cleanly with enabled family alerts
+  const dailyAlerts = computeDailyTodayBirthdayAlerts(db.families, sampleMembers, '2026-12-14');
+  assert.equal(dailyAlerts.length, 2);
+  assert.equal(dailyAlerts.every((a) => a.title.includes('الليلة عيد ميلاد')), true);
+  assert.equal(dailyAlerts.some((a) => a.memberId === 'b_today' && a.body.includes('15 عاماً')), true);
+  assert.equal(dailyAlerts.some((a) => a.memberId === 'b_today2' && a.body.includes('13 عاماً')), true);
+
+  const merged = mergeNotificationLists(dailyAlerts, dailyAlerts);
+  assert.equal(merged.length, 2);
+});
+
+
 
 

@@ -31,6 +31,7 @@ import {
   pushCloudDatabase,
 } from './utils/googleSheets';
 import {
+  computeDailyTodayBirthdayAlerts,
   computeEnabledNotifications,
   dispatchBrowserNotification,
   getBrowserNotificationStatus,
@@ -38,6 +39,7 @@ import {
   loadNotificationPrefs,
   loadReadNotificationIds,
   loadSentBrowserNotifIds,
+  mergeNotificationLists,
   registerNotificationServiceWorker,
   requestBrowserNotificationPermission,
   saveNotificationPrefs,
@@ -47,6 +49,7 @@ import {
 } from './utils/notifications';
 import { sanitizeDatabasePayload } from './utils/security';
 import { AddMemberModal } from './components/AddMemberModal';
+import { ChurchBirthdaysModal } from './components/ChurchBirthdaysModal';
 import { ConfirmModal } from './components/ConfirmModal';
 import { FamilyCustomizeModal } from './components/FamilyCustomizeModal';
 import { FamilyWorkspace } from './components/FamilyWorkspace';
@@ -147,6 +150,7 @@ export default function App() {
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [addMemberOpen, setAddMemberOpen] = useState(false);
   const [notifCenterOpen, setNotifCenterOpen] = useState(false);
+  const [churchBirthdaysOpen, setChurchBirthdaysOpen] = useState(false);
   const [customizeModal, setCustomizeModal] = useState<{ open: boolean; family: FamilyConfig | null }>({
     open: false,
     family: null,
@@ -178,7 +182,8 @@ export default function App() {
   const syncUrlRef = useRef(syncConfig.scriptUrl);
   syncUrlRef.current = syncConfig.scriptUrl;
 
-  const todayIso = getTodayIsoDate();
+  // Automatically refreshes across midnight when notifTick fires
+  const todayIso = useMemo(() => getTodayIsoDate(), [notifTick]);
 
   const pushToast = useCallback((type: ToastMessage['type'], message: string) => {
     const id = `t_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
@@ -789,7 +794,13 @@ export default function App() {
     pushToast('info', 'تم التحويل إلى الوضع المحلي.');
   };
 
-  // Live computed notifications strictly for servant-enabled families
+  // Automatic daily birthday alerts across ALL families for TODAY
+  const todayChurchBirthdayAlerts = useMemo(
+    () => computeDailyTodayBirthdayAlerts(db.families, db.members, todayIso),
+    [db.families, db.members, todayIso]
+  );
+
+  // Live computed notifications strictly for servant-enabled families (upcoming birthdays + visitation)
   const enabledNotifications = useMemo(
     () =>
       computeEnabledNotifications(
@@ -802,9 +813,15 @@ export default function App() {
     [db.families, db.members, db.logs, todayIso, notifPrefs, notifTick]
   );
 
+  // Combined live alerts: automatic daily birthdays across all families + enabled family alerts (deduplicated)
+  const allActiveNotifications = useMemo(
+    () => mergeNotificationLists(todayChurchBirthdayAlerts, enabledNotifications),
+    [todayChurchBirthdayAlerts, enabledNotifications]
+  );
+
   const unreadNotificationsCount = useMemo(
-    () => enabledNotifications.filter((n) => !readNotifIds.has(n.id)).length,
-    [enabledNotifications, readNotifIds]
+    () => allActiveNotifications.filter((n) => !readNotifIds.has(n.id)).length,
+    [allActiveNotifications, readNotifIds]
   );
 
   const enabledNotifFamiliesCount = useMemo(
@@ -815,30 +832,58 @@ export default function App() {
   const selectedFamilyAlerts = useMemo(
     () =>
       selectedFamily
-        ? enabledNotifications.filter((n) => n.familyId === selectedFamily.id)
+        ? allActiveNotifications.filter((n) => n.familyId === selectedFamily.id)
         : [],
-    [enabledNotifications, selectedFamily]
+    [allActiveNotifications, selectedFamily]
   );
 
-  // Automatic delivery of unsent notifications (both in-app toast summary + native browser/OS notification)
+  // Automatic delivery of unsent notifications (in-app toast + native browser/OS notification)
+  // Fires automatically every day whenever a member celebrates a birthday today or an enabled family alert triggers!
   useEffect(() => {
-    if (enabledNotifications.length === 0) return;
+    if (allActiveNotifications.length === 0) return;
     const sent = loadSentBrowserNotifIds();
-    const unsent = enabledNotifications.filter((n) => !sent.has(n.id) && !readNotifIds.has(n.id));
+    const unsent = allActiveNotifications.filter((n) => !sent.has(n.id) && !readNotifIds.has(n.id));
     if (unsent.length === 0) return;
 
-    const birthdays = unsent.filter((n) => n.kind === 'birthday');
-    const visitations = unsent.filter((n) => n.kind === 'visitation');
-    const summaryParts: string[] = [];
-    if (birthdays.length > 0) summaryParts.push(`${birthdays.length} عيد ميلاد`);
-    if (visitations.length > 0) summaryParts.push(`${visitations.length} حالة افتقاد`);
+    const todayBirthdays = unsent.filter(
+      (n) => n.kind === 'birthday' && n.badgeLabel.includes('اليوم')
+    );
+    const otherAlerts = unsent.filter(
+      (n) => !(n.kind === 'birthday' && n.badgeLabel.includes('اليوم'))
+    );
 
-    const summaryTitle = `تنبيهات أسر كنيسة مارجرجس (${unsent.length})`;
-    const firstItem = unsent[0];
-    const summaryBody =
-      unsent.length === 1
-        ? `${firstItem.title} — ${firstItem.body}`
-        : `لديك ${summaryParts.join(' و')} في الأسر المفعّلة — أبرزها: ${firstItem.title}`;
+    let summaryTitle = `تنبيهات أسر كنيسة مارجرجس (${unsent.length})`;
+    let summaryBody = '';
+
+    if (todayBirthdays.length > 0 && otherAlerts.length === 0) {
+      if (todayBirthdays.length === 1) {
+        summaryTitle = todayBirthdays[0].title;
+        summaryBody = todayBirthdays[0].body;
+      } else {
+        const names = todayBirthdays
+          .slice(0, 3)
+          .map((b) => b.memberName)
+          .join('، ');
+        const more = todayBirthdays.length > 3 ? ` وآخرين (${todayBirthdays.length})` : '';
+        summaryTitle = `الليلة أعياد ميلاد في الكنيسة (${todayBirthdays.length}) 🎂`;
+        summaryBody = `الليلة عيد ميلاد ${names}${more} — افتح قائمة أعياد الميلاد لتهنئتهم الآن!`;
+      }
+    } else if (todayBirthdays.length > 0) {
+      const firstBday = todayBirthdays[0];
+      summaryTitle = `${firstBday.title} وتنبيهات أخرى (${unsent.length})`;
+      summaryBody = `الليلة عيد ميلاد ${todayBirthdays.map((b) => b.memberName).slice(0, 2).join(' و')}، بالإضافة إلى ${otherAlerts.length} تنبيه متابعة وافتقاد.`;
+    } else {
+      const birthdays = unsent.filter((n) => n.kind === 'birthday');
+      const visitations = unsent.filter((n) => n.kind === 'visitation');
+      const summaryParts: string[] = [];
+      if (birthdays.length > 0) summaryParts.push(`${birthdays.length} عيد ميلاد`);
+      if (visitations.length > 0) summaryParts.push(`${visitations.length} حالة افتقاد`);
+      const firstItem = unsent[0];
+      summaryBody =
+        unsent.length === 1
+          ? `${firstItem.title} — ${firstItem.body}`
+          : `لديك ${summaryParts.join(' و')} في الأسر المفعّلة — أبرزها: ${firstItem.title}`;
+    }
 
     pushToast('info', `${summaryTitle}: ${summaryBody}`);
 
@@ -850,7 +895,7 @@ export default function App() {
       sent.add(item.id);
     }
     saveSentBrowserNotifIds(sent);
-  }, [enabledNotifications, readNotifIds, todayIso, pushToast]);
+  }, [allActiveNotifications, readNotifIds, todayIso, pushToast]);
 
   const handleRequestBrowserPermission = useCallback(async () => {
     const perm = await requestBrowserNotificationPermission();
@@ -969,6 +1014,8 @@ export default function App() {
           onMarkAllNotifRead={handleMarkAllNotifRead}
           onNotifySuccess={(msg) => pushToast('success', msg)}
           onNotifyError={(msg) => pushToast('error', msg)}
+          churchTodayBirthdaysCount={todayChurchBirthdayAlerts.length}
+          onOpenChurchBirthdays={() => setChurchBirthdaysOpen(true)}
         />
       ) : (
         <HomeDashboard
@@ -992,15 +1039,28 @@ export default function App() {
           unreadNotificationsCount={unreadNotificationsCount}
           enabledNotifFamiliesCount={enabledNotifFamiliesCount}
           onOpenNotificationCenter={() => setNotifCenterOpen(true)}
+          onOpenChurchBirthdays={() => setChurchBirthdaysOpen(true)}
         />
       )}
 
       {/* Modals */}
+      <ChurchBirthdaysModal
+        open={churchBirthdaysOpen}
+        families={db.families}
+        members={db.members}
+        todayIso={todayIso}
+        onOpenFamily={(id) => {
+          setSelectedFamilyId(id);
+          window.scrollTo({ top: 0, behavior: 'instant' });
+        }}
+        onClose={() => setChurchBirthdaysOpen(false)}
+      />
+
       <NotificationCenterModal
         open={notifCenterOpen}
         families={db.families}
         prefs={notifPrefs}
-        alerts={enabledNotifications}
+        alerts={allActiveNotifications}
         readIds={readNotifIds}
         browserPermission={browserPermission}
         onRequestBrowserPermission={handleRequestBrowserPermission}

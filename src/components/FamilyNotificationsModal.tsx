@@ -294,7 +294,7 @@ export const FamilyNotificationsModal: React.FC<Props> = ({
           </div>
 
           {/* Live Active Alerts Feed for this Family */}
-          {setting.enabled && (
+          {(setting.enabled || alerts.length > 0) && (
             <div className="space-y-3 pt-1">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div className="flex items-center gap-1.5">
@@ -340,10 +340,10 @@ export const FamilyNotificationsModal: React.FC<Props> = ({
                 <div className="space-y-2 max-h-72 overflow-y-auto pl-1">
                   {visibleAlerts.map((item) => {
                     const isRead = readIds.has(item.id);
+                    const phoneInfo = item.phone ? formatPhoneForContacts(item.phone) : null;
                     const waUrl = item.phone
-                      ? buildWhatsAppUrl(item.phone, item.whatsappMessage)
+                      ? buildWhatsAppUrl(item.phone, '', item.whatsappMessage)
                       : null;
-                    const telPhone = item.phone ? formatPhoneForContacts(item.phone) : '';
                     return (
                       <div
                         key={item.id}
@@ -387,6 +387,14 @@ export const FamilyNotificationsModal: React.FC<Props> = ({
                               </span>
                             </div>
                             <p className="text-[11px] text-stone-600 mt-0.5">{item.body}</p>
+                            {item.phone?.trim() && (
+                              <div className="mt-1 inline-flex items-center gap-1 text-[11px] text-stone-700 font-bold">
+                                <Phone className="w-3 h-3 text-stone-400" />
+                                <span dir="ltr" className="font-mono-num">
+                                  {item.phone.trim()}
+                                </span>
+                              </div>
+                            )}
                           </div>
                         </div>
 
@@ -402,13 +410,14 @@ export const FamilyNotificationsModal: React.FC<Props> = ({
                               <span>واتساب</span>
                             </a>
                           )}
-                          {telPhone && (
+                          {phoneInfo?.isValid && (
                             <a
-                              href={`tel:${telPhone}`}
+                              href={phoneInfo.telHref}
                               aria-label={`اتصال بـ ${item.memberName}`}
-                              className="p-1.5 rounded-lg border border-stone-200 bg-white hover:bg-stone-100 text-stone-700"
+                              className="inline-flex items-center gap-1 px-2 py-1.5 rounded-lg border border-stone-200 bg-white hover:bg-stone-100 text-stone-700 text-[11px] font-bold"
                             >
                               <Phone className="w-3.5 h-3.5" />
+                              <span>اتصال</span>
                             </a>
                           )}
                           {!isRead && (

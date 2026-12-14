@@ -4,6 +4,7 @@ import type { FamilyConfig } from '../types';
 import { formatArabicDateShort } from '../utils/arabic';
 import { buildWhatsAppUrl, formatPhoneForContacts } from '../utils/phone';
 import { FAMILY_THEMES } from '../utils/themes';
+import { BirthdayFastInput } from './BirthdayFastInput';
 import { WhatsAppIcon } from './WhatsAppIcon';
 
 interface Props {
@@ -194,17 +195,16 @@ export const AddMemberModal: React.FC<Props> = ({
               <label htmlFor="new-member-birthday" className="block text-xs font-bold text-stone-700 mb-1.5">
                 تاريخ الميلاد <span className="text-stone-400 font-semibold">(اختياري)</span>
               </label>
-              <input
-                id="new-member-birthday"
-                type="text"
-                dir="ltr"
+              <BirthdayFastInput
+                inputId="new-member-birthday"
                 value={birthday}
-                onChange={(e) => setBirthday(e.target.value)}
-                placeholder="DD/MM/YYYY"
-                className="w-full px-3.5 py-2.5 rounded-xl border border-stone-300 focus:border-amber-500 focus:outline-none text-sm font-mono-num text-center"
+                onChange={setBirthday}
+                stageGroup={family.stageGroup}
+                ariaLabel="تاريخ الميلاد (اختياري)"
+                variant="modal"
               />
               <p className="mt-1 text-[11px] text-stone-500">
-                مثال: 15/05/2010 أو 15/05 — حقل اختياري يمكن تركه فارغاً
+                اكتب التاريخ مباشرة (مثال: 15/5/2010 أو 1552010) أو اضغط «اختيار سريع» — حقل اختياري
               </p>
             </div>
           </div>
