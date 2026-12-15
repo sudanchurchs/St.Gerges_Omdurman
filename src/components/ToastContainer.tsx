@@ -40,7 +40,21 @@ export const ToastContainer: React.FC<Props> = ({ toasts, onDismiss }) => {
             role="status"
             className={`flex items-center gap-3 px-4 py-3 rounded-xl border shadow-lg text-sm font-medium ${style}`}
           >
-            <Icon className="w-4 h-4 shrink-0" />
+            {toast.iconKind === 'birthday' ? (
+              <img
+                src="./icons/notif-cake.png"
+                alt="أيقونة عيد الميلاد"
+                className="w-7 h-7 rounded-full shrink-0 object-contain"
+              />
+            ) : toast.iconKind === 'visitation' ? (
+              <img
+                src="./icons/notif-cross.png"
+                alt="صليب الافتقاد"
+                className="w-7 h-7 rounded-full shrink-0 object-contain"
+              />
+            ) : (
+              <Icon className="w-4 h-4 shrink-0" />
+            )}
             <span className="flex-1 leading-snug">{toast.message}</span>
             <button
               type="button"

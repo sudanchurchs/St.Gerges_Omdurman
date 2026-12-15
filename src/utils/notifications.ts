@@ -401,6 +401,45 @@ export async function requestBrowserNotificationPermission(): Promise<BrowserNot
   }
 }
 
+export type NotificationIconKind = 'visitation' | 'birthday';
+
+/**
+ * Resolves absolute PNG URLs for OS/Browser notification icon (full-color left logo)
+ * and badge (monochrome transparent alpha-mask icon next to the site name on Android).
+ * Always uses dedicated transparent-background PNGs so Android/Windows never render a white box.
+ */
+export function resolveNotificationIconUrls(
+  kind: NotificationIconKind = 'visitation',
+  baseHref?: string
+): { icon: string; badge: string } {
+  const iconRel = kind === 'birthday' ? 'icons/notif-cake.png' : 'icons/notif-cross.png';
+  const badgeRel = kind === 'birthday' ? 'icons/badge-cake.png' : 'icons/badge-cross.png';
+
+  const originBase =
+    baseHref ??
+    (typeof document !== 'undefined' && document.baseURI
+      ? document.baseURI
+      : typeof window !== 'undefined'
+        ? window.location.href
+        : '');
+
+  if (originBase) {
+    try {
+      return {
+        icon: new URL(iconRel, originBase).href,
+        badge: new URL(badgeRel, originBase).href,
+      };
+    } catch {
+      // fall through to relative path
+    }
+  }
+
+  return {
+    icon: `./${iconRel}`,
+    badge: `./${badgeRel}`,
+  };
+}
+
 /**
  * Dispatches a native OS/Browser notification safely (using Service Worker on Android Chrome
  * when available, falling back cleanly to `new Notification(...)`). Never throws.
@@ -408,18 +447,22 @@ export async function requestBrowserNotificationPermission(): Promise<BrowserNot
 export async function dispatchBrowserNotification(
   title: string,
   body: string,
-  tag?: string
+  tag?: string,
+  kind: NotificationIconKind = 'visitation'
 ): Promise<boolean> {
   if (typeof window === 'undefined' || !('Notification' in window)) return false;
   if (Notification.permission !== 'granted') return false;
 
-  const options: NotificationOptions = {
+  const { icon, badge } = resolveNotificationIconUrls(kind);
+  const options: NotificationOptions & { vibrate?: number[] } = {
     body,
-    icon: './favicon.png',
-    badge: './favicon.png',
+    icon,
+    badge,
     dir: 'rtl',
     lang: 'ar',
-    tag: tag || `stgeorge-${Date.now()}`,
+    silent: false,
+    vibrate: [220, 140, 220, 140, 320],
+    tag: tag || `stgeorge-${kind}-${Date.now()}`,
   };
 
   try {
@@ -435,7 +478,8 @@ export async function dispatchBrowserNotification(
   }
 
   try {
-    const notif = new Notification(title, options);
+    const { vibrate: _v, ...stdOptions } = options;
+    const notif = new Notification(title, stdOptions);
     notif.onclick = () => {
       window.focus();
       notif.close();

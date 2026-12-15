@@ -40514,19 +40514,48 @@ async function requestBrowserNotificationPermission() {
 	}
 }
 /**
+* Resolves absolute PNG URLs for OS/Browser notification icon (full-color left logo)
+* and badge (monochrome transparent alpha-mask icon next to the site name on Android).
+* Always uses dedicated transparent-background PNGs so Android/Windows never render a white box.
+*/
+function resolveNotificationIconUrls(kind = "visitation", baseHref) {
+	const iconRel = kind === "birthday" ? "icons/notif-cake.png" : "icons/notif-cross.png";
+	const badgeRel = kind === "birthday" ? "icons/badge-cake.png" : "icons/badge-cross.png";
+	const originBase = baseHref ?? (typeof document !== "undefined" && document.baseURI ? document.baseURI : typeof window !== "undefined" ? window.location.href : "");
+	if (originBase) try {
+		return {
+			icon: new URL(iconRel, originBase).href,
+			badge: new URL(badgeRel, originBase).href
+		};
+	} catch {}
+	return {
+		icon: `./${iconRel}`,
+		badge: `./${badgeRel}`
+	};
+}
+/**
 * Dispatches a native OS/Browser notification safely (using Service Worker on Android Chrome
 * when available, falling back cleanly to `new Notification(...)`). Never throws.
 */
-async function dispatchBrowserNotification(title, body, tag) {
+async function dispatchBrowserNotification(title, body, tag, kind = "visitation") {
 	if (typeof window === "undefined" || !("Notification" in window)) return false;
 	if (Notification.permission !== "granted") return false;
+	const { icon, badge } = resolveNotificationIconUrls(kind);
 	const options = {
 		body,
-		icon: "./favicon.png",
-		badge: "./favicon.png",
+		icon,
+		badge,
 		dir: "rtl",
 		lang: "ar",
-		tag: tag || `stgeorge-${Date.now()}`
+		silent: false,
+		vibrate: [
+			220,
+			140,
+			220,
+			140,
+			320
+		],
+		tag: tag || `stgeorge-${kind}-${Date.now()}`
 	};
 	try {
 		if ("serviceWorker" in navigator) {
@@ -40538,7 +40567,8 @@ async function dispatchBrowserNotification(title, body, tag) {
 		}
 	} catch {}
 	try {
-		const notif = new Notification(title, options);
+		const { vibrate: _v, ...stdOptions } = options;
+		const notif = new Notification(title, stdOptions);
 		notif.onclick = () => {
 			window.focus();
 			notif.close();
@@ -40547,6 +40577,282 @@ async function dispatchBrowserNotification(title, body, tag) {
 	} catch {
 		return false;
 	}
+}
+// src/utils/notificationSound.ts
+var NOTIFICATION_SOUND_STORAGE_KEY = "stgeorge_omdurman_notif_sound_v1";
+var NOTIFICATION_SOUND_DURATION_MS = 5e3;
+/**
+* Pure deterministic builder for the signature ~5-second church carillon chime.
+* Repeats 3 strong, bright, unmistakable rhythmic bursts across 5.0 seconds
+* (at 0.00s, 1.65s, and 3.30s) so servants immediately recognize site notifications.
+*/
+function buildNotificationChimeSequence(variant = "default") {
+	const motif = variant === "birthday" ? [
+		{
+			offset: 0,
+			freqHz: 1046.5,
+			durationSec: .34,
+			gain: .42
+		},
+		{
+			offset: .16,
+			freqHz: 1318.51,
+			durationSec: .34,
+			gain: .44
+		},
+		{
+			offset: .32,
+			freqHz: 1567.98,
+			durationSec: .42,
+			gain: .48
+		},
+		{
+			offset: .5,
+			freqHz: 2093,
+			durationSec: .92,
+			gain: .52
+		}
+	] : [
+		{
+			offset: 0,
+			freqHz: 783.99,
+			durationSec: .34,
+			gain: .44
+		},
+		{
+			offset: .16,
+			freqHz: 987.77,
+			durationSec: .34,
+			gain: .45
+		},
+		{
+			offset: .32,
+			freqHz: 1174.66,
+			durationSec: .42,
+			gain: .48
+		},
+		{
+			offset: .5,
+			freqHz: 1567.98,
+			durationSec: .95,
+			gain: .54
+		}
+	];
+	const burstStarts = [
+		0,
+		1.65,
+		3.3
+	];
+	const events = [];
+	burstStarts.forEach((burstStart, burstIndex) => {
+		const isFinalBurst = burstIndex === burstStarts.length - 1;
+		motif.forEach((step, stepIdx) => {
+			const isLastNote = isFinalBurst && stepIdx === motif.length - 1;
+			events.push({
+				burstIndex,
+				startSec: Number((burstStart + step.offset).toFixed(3)),
+				durationSec: isLastNote ? 1.2 : step.durationSec,
+				freqHz: step.freqHz,
+				gain: step.gain,
+				overtoneRatio: 2
+			});
+		});
+	});
+	return events;
+}
+function getChimeSequenceDurationSec(events) {
+	let maxEnd = 0;
+	for (const ev of events) {
+		const end = ev.startSec + ev.durationSec;
+		if (end > maxEnd) maxEnd = end;
+	}
+	return Number(maxEnd.toFixed(3));
+}
+function isNotificationSoundEnabled() {
+	if (typeof window === "undefined") return true;
+	try {
+		const raw = localStorage.getItem(NOTIFICATION_SOUND_STORAGE_KEY);
+		if (raw === null) return true;
+		return raw !== "0" && raw !== "false";
+	} catch {
+		return true;
+	}
+}
+function setNotificationSoundEnabled(enabled) {
+	if (typeof window === "undefined") return;
+	try {
+		localStorage.setItem(NOTIFICATION_SOUND_STORAGE_KEY, enabled ? "1" : "0");
+	} catch {}
+	if (!enabled) stopNotificationSound();
+}
+var sharedAudioCtx = null;
+var activeNodes = [];
+var activeStopTimer = null;
+var isCurrentlyPlaying = false;
+var pendingVariant = null;
+var playingListeners = /* @__PURE__ */ new Set();
+function notifyPlayingState(playing) {
+	if (isCurrentlyPlaying === playing) return;
+	isCurrentlyPlaying = playing;
+	for (const listener of playingListeners) try {
+		listener(playing);
+	} catch {}
+}
+function subscribeNotificationSoundState(listener) {
+	playingListeners.add(listener);
+	return () => {
+		playingListeners.delete(listener);
+	};
+}
+function getAudioContext() {
+	if (typeof window === "undefined") return null;
+	const AudioCtx = window.AudioContext || window.webkitAudioContext;
+	if (!AudioCtx) return null;
+	if (!sharedAudioCtx) try {
+		sharedAudioCtx = new AudioCtx();
+	} catch {
+		return null;
+	}
+	return sharedAudioCtx;
+}
+function stopNotificationSound() {
+	pendingVariant = null;
+	if (activeStopTimer !== null && typeof window !== "undefined") {
+		window.clearTimeout(activeStopTimer);
+		activeStopTimer = null;
+	}
+	for (const node of activeNodes) {
+		try {
+			node.stop?.();
+		} catch {}
+		try {
+			node.disconnect();
+		} catch {}
+	}
+	activeNodes = [];
+	notifyPlayingState(false);
+}
+/**
+* Unlocks Web Audio on the first user gesture and immediately plays any queued alert tone.
+*/
+function primeNotificationAudio() {
+	const ctx = getAudioContext();
+	if (!ctx) return;
+	if (ctx.state === "suspended") ctx.resume().catch(() => {});
+	if (pendingVariant && isNotificationSoundEnabled()) {
+		const v = pendingVariant;
+		pendingVariant = null;
+		playNotificationSound({
+			variant: v,
+			force: true
+		});
+	}
+}
+function scheduleChimeOnContext(ctx, variant) {
+	const sequence = buildNotificationChimeSequence(variant);
+	const totalSec = getChimeSequenceDurationSec(sequence);
+	const now = ctx.currentTime + .02;
+	const compressor = ctx.createDynamicsCompressor();
+	compressor.threshold.setValueAtTime(-16, now);
+	compressor.knee.setValueAtTime(18, now);
+	compressor.ratio.setValueAtTime(6, now);
+	compressor.attack.setValueAtTime(.003, now);
+	compressor.release.setValueAtTime(.18, now);
+	const masterGain = ctx.createGain();
+	masterGain.gain.setValueAtTime(.92, now);
+	compressor.connect(masterGain);
+	masterGain.connect(ctx.destination);
+	activeNodes.push(compressor, masterGain);
+	for (const note of sequence) {
+		const start = now + note.startSec;
+		const end = start + note.durationSec;
+		const osc1 = ctx.createOscillator();
+		osc1.type = "triangle";
+		osc1.frequency.setValueAtTime(note.freqHz, start);
+		const osc2 = ctx.createOscillator();
+		osc2.type = "sine";
+		osc2.frequency.setValueAtTime(note.freqHz * note.overtoneRatio, start);
+		const osc3 = ctx.createOscillator();
+		osc3.type = "sine";
+		osc3.frequency.setValueAtTime(note.freqHz * 3, start);
+		const g1 = ctx.createGain();
+		g1.gain.setValueAtTime(1e-4, start);
+		g1.gain.linearRampToValueAtTime(note.gain, start + .012);
+		g1.gain.exponentialRampToValueAtTime(note.gain * .28, start + note.durationSec * .45);
+		g1.gain.exponentialRampToValueAtTime(1e-4, end);
+		const g2 = ctx.createGain();
+		g2.gain.setValueAtTime(1e-4, start);
+		g2.gain.linearRampToValueAtTime(note.gain * .42, start + .008);
+		g2.gain.exponentialRampToValueAtTime(1e-4, start + Math.min(note.durationSec * .72, .55));
+		const g3 = ctx.createGain();
+		g3.gain.setValueAtTime(1e-4, start);
+		g3.gain.linearRampToValueAtTime(note.gain * .16, start + .006);
+		g3.gain.exponentialRampToValueAtTime(1e-4, start + Math.min(note.durationSec * .35, .2));
+		osc1.connect(g1);
+		osc2.connect(g2);
+		osc3.connect(g3);
+		g1.connect(compressor);
+		g2.connect(compressor);
+		g3.connect(compressor);
+		osc1.start(start);
+		osc2.start(start);
+		osc3.start(start);
+		osc1.stop(end + .03);
+		osc2.stop(end + .03);
+		osc3.stop(end + .03);
+		activeNodes.push(osc1, osc2, osc3, g1, g2, g3);
+	}
+	return Math.ceil(totalSec * 1e3);
+}
+/**
+* Plays the prominent ~5-second repeating signature chime for church notifications.
+* Resumes and schedules synchronously inside user gestures (required for iOS Safari / Chrome)
+* and safely queues playback until the next tap/click if called automatically before interaction.
+*/
+async function playNotificationSound(options) {
+	const variant = options?.variant ?? "default";
+	if (!options?.force && !isNotificationSoundEnabled()) return {
+		played: false,
+		queued: false,
+		durationMs: 0
+	};
+	const ctx = getAudioContext();
+	if (!ctx) return {
+		played: false,
+		queued: false,
+		durationMs: 0
+	};
+	stopNotificationSound();
+	if (ctx.state === "suspended") ctx.resume().catch(() => {});
+	if (!options?.force && ctx.state === "suspended") {
+		pendingVariant = variant;
+		return {
+			played: false,
+			queued: true,
+			durationMs: NOTIFICATION_SOUND_DURATION_MS
+		};
+	}
+	try {
+		if (typeof navigator !== "undefined" && typeof navigator.vibrate === "function") navigator.vibrate([
+			220,
+			140,
+			220,
+			140,
+			320
+		]);
+	} catch {}
+	const durationMs = scheduleChimeOnContext(ctx, variant);
+	notifyPlayingState(true);
+	if (typeof window !== "undefined") activeStopTimer = window.setTimeout(() => {
+		activeStopTimer = null;
+		activeNodes = [];
+		notifyPlayingState(false);
+	}, durationMs + 80);
+	return {
+		played: true,
+		queued: false,
+		durationMs
+	};
 }
 // node_modules/lucide-react/dist/esm/shared/src/utils.js
 /**
@@ -41529,6 +41835,20 @@ var SquareCheckBig = createLucideIcon("square-check-big", [["path", {
 * This source code is licensed under the ISC license.
 * See the LICENSE file in the root directory of this source tree.
 */
+var Square = createLucideIcon("square", [["rect", {
+	width: "18",
+	height: "18",
+	x: "3",
+	y: "3",
+	rx: "2",
+	key: "afitv7"
+}]]);
+/**
+* @license lucide-react v0.546.0 - ISC
+*
+* This source code is licensed under the ISC license.
+* See the LICENSE file in the root directory of this source tree.
+*/
 var Table2 = createLucideIcon("table-2", [["path", {
 	d: "M9 3H5a2 2 0 0 0-2 2v4m6-6h10a2 2 0 0 1 2 2v4M9 3v18m0 0h10a2 2 0 0 0 2-2V9M9 21H5a2 2 0 0 1-2-2V9m0 0h18",
 	key: "gugj83"
@@ -41711,6 +42031,52 @@ var Users = createLucideIcon("users", [
 		cy: "7",
 		r: "4",
 		key: "nufk8"
+	}]
+]);
+/**
+* @license lucide-react v0.546.0 - ISC
+*
+* This source code is licensed under the ISC license.
+* See the LICENSE file in the root directory of this source tree.
+*/
+var Volume2 = createLucideIcon("volume-2", [
+	["path", {
+		d: "M11 4.702a.705.705 0 0 0-1.203-.498L6.413 7.587A1.4 1.4 0 0 1 5.416 8H3a1 1 0 0 0-1 1v6a1 1 0 0 0 1 1h2.416a1.4 1.4 0 0 1 .997.413l3.383 3.384A.705.705 0 0 0 11 19.298z",
+		key: "uqj9uw"
+	}],
+	["path", {
+		d: "M16 9a5 5 0 0 1 0 6",
+		key: "1q6k2b"
+	}],
+	["path", {
+		d: "M19.364 18.364a9 9 0 0 0 0-12.728",
+		key: "ijwkga"
+	}]
+]);
+/**
+* @license lucide-react v0.546.0 - ISC
+*
+* This source code is licensed under the ISC license.
+* See the LICENSE file in the root directory of this source tree.
+*/
+var VolumeX = createLucideIcon("volume-x", [
+	["path", {
+		d: "M11 4.702a.705.705 0 0 0-1.203-.498L6.413 7.587A1.4 1.4 0 0 1 5.416 8H3a1 1 0 0 0-1 1v6a1 1 0 0 0 1 1h2.416a1.4 1.4 0 0 1 .997.413l3.383 3.384A.705.705 0 0 0 11 19.298z",
+		key: "uqj9uw"
+	}],
+	["line", {
+		x1: "22",
+		x2: "16",
+		y1: "9",
+		y2: "15",
+		key: "1ewh16"
+	}],
+	["line", {
+		x1: "16",
+		x2: "22",
+		y1: "9",
+		y2: "15",
+		key: "5ykzw1"
 	}]
 ]);
 /**
@@ -44777,7 +45143,7 @@ var BirthdaysTab = ({ family, members, todayIso, churchTodayBirthdaysCount = 0, 
 	});
 };
 // src/components/FamilyNotificationsModal.tsx
-var FamilyNotificationsModal = ({ open, family, setting, alerts, readIds, browserPermission, onUpdateSetting, onRequestBrowserPermission, onSendTestNotification, onMarkRead, onMarkAllRead, onClose }) => {
+var FamilyNotificationsModal = ({ open, family, setting, alerts, readIds, browserPermission, soundEnabled, soundPlaying, onToggleSound, onPreviewSound, onUpdateSetting, onRequestBrowserPermission, onSendTestNotification, onMarkRead, onMarkAllRead, onClose }) => {
 	const [filterKind, setFilterKind] = (0, import_react.useState)("all");
 	const palette = FAMILY_THEMES[family.theme] ?? FAMILY_THEMES.indigo;
 	const birthdayAlerts = (0, import_react.useMemo)(() => alerts.filter((a) => a.kind === "birthday"), [alerts]);
@@ -44871,7 +45237,11 @@ var FamilyNotificationsModal = ({ open, family, setting, alerts, readIds, browse
 													onChange: (e) => onUpdateSetting({ visitationEnabled: e.target.checked }),
 													className: "w-4 h-4 accent-amber-700"
 												}),
-												/* @__PURE__ */ (0, import_jsx_runtime.jsx)(HeartHandshake, { className: "w-4 h-4 text-amber-700" }),
+												/* @__PURE__ */ (0, import_jsx_runtime.jsx)("img", {
+													src: "./icons/notif-cross.png",
+													alt: "صليب الافتقاد",
+													className: "w-5 h-5 rounded-full object-contain shrink-0"
+												}),
 												/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
 													className: "text-sm font-extrabold text-stone-900",
 													children: "تنبيهات الافتقاد والغياب"
@@ -44926,7 +45296,11 @@ var FamilyNotificationsModal = ({ open, family, setting, alerts, readIds, browse
 													onChange: (e) => onUpdateSetting({ birthdaysEnabled: e.target.checked }),
 													className: "w-4 h-4 accent-pink-700"
 												}),
-												/* @__PURE__ */ (0, import_jsx_runtime.jsx)(Cake, { className: "w-4 h-4 text-pink-700" }),
+												/* @__PURE__ */ (0, import_jsx_runtime.jsx)("img", {
+													src: "./icons/notif-cake.png",
+													alt: "تورطة عيد الميلاد",
+													className: "w-5 h-5 rounded-full object-contain shrink-0"
+												}),
 												/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
 													className: "text-sm font-extrabold text-stone-900",
 													children: "تنبيهات أعياد الميلاد"
@@ -44967,17 +45341,33 @@ var FamilyNotificationsModal = ({ open, family, setting, alerts, readIds, browse
 										})]
 									}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
 										className: "flex flex-wrap items-center gap-2",
-										children: [browserPermission === "default" && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
-											type: "button",
-											onClick: onRequestBrowserPermission,
-											className: "inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-emerald-300 bg-emerald-50 hover:bg-emerald-100 text-emerald-900 text-xs font-extrabold transition-colors",
-											children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(BellRing, { className: "w-3.5 h-3.5" }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: "تفعيل إشعارات الجهاز" })]
-										}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
-											type: "button",
-											onClick: onSendTestNotification,
-											className: "inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-stone-300 bg-white hover:bg-stone-100 text-stone-800 text-xs font-extrabold transition-colors",
-											children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(Send, { className: "w-3.5 h-3.5 text-amber-700" }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: "إرسال إشعار تجريبي الآن" })]
-										})]
+										children: [
+											browserPermission === "default" && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
+												type: "button",
+												onClick: onRequestBrowserPermission,
+												className: "inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-emerald-300 bg-emerald-50 hover:bg-emerald-100 text-emerald-900 text-xs font-extrabold transition-colors",
+												children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(BellRing, { className: "w-3.5 h-3.5" }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: "تفعيل إشعارات الجهاز" })]
+											}),
+											/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
+												type: "button",
+												onClick: () => onToggleSound(!soundEnabled),
+												"aria-pressed": soundEnabled,
+												className: `inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border text-xs font-extrabold transition-colors ${soundEnabled ? "border-amber-300 bg-amber-50 hover:bg-amber-100 text-amber-950" : "border-stone-300 bg-white hover:bg-stone-100 text-stone-500"}`,
+												children: [soundEnabled ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Volume2, { className: "w-3.5 h-3.5 text-amber-700" }) : /* @__PURE__ */ (0, import_jsx_runtime.jsx)(VolumeX, { className: "w-3.5 h-3.5 text-stone-400" }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: soundEnabled ? "النغمة المميزة: مفعّلة" : "النغمة: مكتومة" })]
+											}),
+											/* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
+												type: "button",
+												onClick: onPreviewSound,
+												className: `inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border text-xs font-extrabold transition-colors ${soundPlaying ? "border-rose-300 bg-rose-600 hover:bg-rose-700 text-white" : "border-stone-300 bg-white hover:bg-stone-100 text-stone-800"}`,
+												children: soundPlaying ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(Square, { className: "w-3.5 h-3.5 fill-current" }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: "إيقاف النغمة" })] }) : /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(Volume2, { className: "w-3.5 h-3.5 text-amber-700" }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: "سماع النغمة (5 ثوانٍ)" })] })
+											}),
+											/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
+												type: "button",
+												onClick: () => onSendTestNotification(filterKind === "birthday" ? "birthday" : "visitation"),
+												className: "inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-stone-300 bg-white hover:bg-stone-100 text-stone-800 text-xs font-extrabold transition-colors",
+												children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(Send, { className: "w-3.5 h-3.5 text-amber-700" }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: "إرسال إشعار تجريبي الآن" })]
+											})
+										]
 									})]
 								})
 							]
@@ -45026,9 +45416,10 @@ var FamilyNotificationsModal = ({ open, family, setting, alerts, readIds, browse
 										className: `rounded-2xl border p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3 transition-colors ${isRead ? "bg-stone-50/70 border-stone-200 opacity-75" : item.kind === "birthday" ? "bg-pink-50/50 border-pink-200" : "bg-amber-50/50 border-amber-200"}`,
 										children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
 											className: "flex items-start gap-2.5 min-w-0",
-											children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
-												className: `w-8 h-8 rounded-xl flex items-center justify-center shrink-0 mt-0.5 ${item.kind === "birthday" ? "bg-pink-100 text-pink-700" : "bg-amber-100 text-amber-800"}`,
-												children: item.kind === "birthday" ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Cake, { className: "w-4 h-4" }) : /* @__PURE__ */ (0, import_jsx_runtime.jsx)(HeartHandshake, { className: "w-4 h-4" })
+											children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("img", {
+												src: item.kind === "birthday" ? "./icons/notif-cake.png" : "./icons/notif-cross.png",
+												alt: item.kind === "birthday" ? "تورطة عيد الميلاد" : "صليب الافتقاد",
+												className: "w-9 h-9 rounded-full shrink-0 mt-0.5 object-contain"
 											}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
 												className: "min-w-0",
 												children: [
@@ -65143,7 +65534,7 @@ function le() {
 	}, t.allowFsRead = void 0, t.loadImageFile = t.loadFile;
 }(E.API), function(e) {
 	function r() {
-		return (i.html2canvas ? Promise.resolve(i.html2canvas) : __vitePreload(() => import("./html2canvas-BVhrlHf2.js").then((m) => /* @__PURE__ */ __toESM(m.default)), [], import.meta.url)).catch(function(t) {
+		return (i.html2canvas ? Promise.resolve(i.html2canvas) : __vitePreload(() => import("./html2canvas-Cgk4lBLR.js").then((m) => /* @__PURE__ */ __toESM(m.default)), [], import.meta.url)).catch(function(t) {
 			return Promise.reject(/* @__PURE__ */ new Error("Could not load html2canvas: " + t));
 		}).then(function(t) {
 			return t.default ? t.default : t;
@@ -66310,7 +66701,7 @@ function le() {
 		ignoreAnimation: !0,
 		ignoreDimensions: !0
 	}, d = this;
-	return (i.canvg ? Promise.resolve(i.canvg) : __vitePreload(() => import("./index.es-BLeihX8s.js"), [], import.meta.url)).catch(function(t) {
+	return (i.canvg ? Promise.resolve(i.canvg) : __vitePreload(() => import("./index.es-BUcHfias.js"), [], import.meta.url)).catch(function(t) {
 		return Promise.reject(/* @__PURE__ */ new Error("Could not load canvg: " + t));
 	}).then(function(t) {
 		return t.default ? t.default : t;
@@ -70924,7 +71315,7 @@ var VisitationTab = ({ family, members, logs, activeDate, onToggleVisited, onUpd
 	});
 };
 // src/components/FamilyWorkspace.tsx
-var FamilyWorkspace = ({ family, familyMembers, familyLogs, grandTotalMembers, todayIso, activeDate, onActiveDateChange, fontSize, onFontSizeChange, syncStatus, onBackHome, onRefresh, onCustomizeFamily, onOpenAddMember, onUpdateMember, onRequestDeleteMember, onToggleLog, onToggleVisited, onUpdateVisitationNote, onDeleteLog, onImportExcelFile, onExportRosterExcel, onExportJson, onRestoreJsonFile, highlightedMemberId, onHighlightMember, notificationSetting, familyAlerts, readNotifIds, browserPermission, onUpdateNotificationSetting, onRequestBrowserPermission, onSendTestNotification, onMarkNotifRead, onMarkAllNotifRead, onNotifySuccess, onNotifyError, churchTodayBirthdaysCount, onOpenChurchBirthdays }) => {
+var FamilyWorkspace = ({ family, familyMembers, familyLogs, grandTotalMembers, todayIso, activeDate, onActiveDateChange, fontSize, onFontSizeChange, syncStatus, onBackHome, onRefresh, onCustomizeFamily, onOpenAddMember, onUpdateMember, onRequestDeleteMember, onToggleLog, onToggleVisited, onUpdateVisitationNote, onDeleteLog, onImportExcelFile, onExportRosterExcel, onExportJson, onRestoreJsonFile, highlightedMemberId, onHighlightMember, notificationSetting, familyAlerts, readNotifIds, browserPermission, onUpdateNotificationSetting, onRequestBrowserPermission, onSendTestNotification, onMarkNotifRead, onMarkAllNotifRead, soundEnabled, soundPlaying, onToggleSound, onPreviewSound, onNotifySuccess, onNotifyError, churchTodayBirthdaysCount, onOpenChurchBirthdays }) => {
 	const [activeTab, setActiveTab] = (0, import_react.useState)("roster");
 	const [byDateSelection, setByDateSelection] = (0, import_react.useState)(activeDate);
 	const [searchQuery, setSearchQuery] = (0, import_react.useState)("");
@@ -71327,6 +71718,10 @@ var FamilyWorkspace = ({ family, familyMembers, familyLogs, grandTotalMembers, t
 				alerts: familyAlerts,
 				readIds: readNotifIds,
 				browserPermission,
+				soundEnabled,
+				soundPlaying,
+				onToggleSound,
+				onPreviewSound,
 				onUpdateSetting: onUpdateNotificationSetting,
 				onRequestBrowserPermission,
 				onSendTestNotification,
@@ -71582,52 +71977,43 @@ var HomeDashboard = ({ families, members, logs, todayIso, isCloudConnected, isSy
 		return counts;
 	}, [families]);
 	return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-		className: "min-h-screen bg-[#FDFBF7] text-stone-900 pb-16",
+		className: "min-h-screen w-full max-w-full overflow-x-clip bg-[#FDFBF7] text-stone-900 pb-16",
 		children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("header", {
 			className: "sticky top-0 z-30 bg-[#FDFBF7]/95 backdrop-blur border-b border-stone-200/80 no-print",
 			children: /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-				className: "max-w-7xl mx-auto px-4 sm:px-6 py-3 flex flex-wrap items-center justify-between gap-3",
+				className: "max-w-7xl mx-auto px-3 sm:px-6 py-2.5 sm:py-3 flex flex-col lg:flex-row lg:items-center lg:justify-between gap-2.5 lg:gap-3",
 				children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-					className: "flex flex-wrap items-center gap-3",
+					className: "flex items-center justify-between lg:justify-start gap-2 w-full lg:w-auto min-w-0",
 					children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
 						type: "button",
 						onClick: onOpenSettings,
-						className: `inline-flex items-center gap-2 px-3 py-1.5 rounded-xl border text-xs font-bold transition-colors whitespace-nowrap shrink-0 ${isCloudConnected ? "bg-emerald-50 border-emerald-200 text-emerald-900 hover:bg-emerald-100" : "bg-amber-50 border-amber-200 text-amber-900 hover:bg-amber-100"}`,
-						children: isCloudConnected ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(Cloud, { className: "w-3.5 h-3.5 text-emerald-700" }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: "متصل بـ Google Sheets 🟢" })] }) : /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(CloudOff, { className: "w-3.5 h-3.5 text-amber-700" }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: "وضع محلي 🟡" })] })
+						className: `inline-flex items-center gap-1.5 sm:gap-2 px-2.5 sm:px-3 py-1.5 rounded-xl border text-[11px] sm:text-xs font-bold transition-colors whitespace-nowrap shrink-0 ${isCloudConnected ? "bg-emerald-50 border-emerald-200 text-emerald-900 hover:bg-emerald-100" : "bg-amber-50 border-amber-200 text-amber-900 hover:bg-amber-100"}`,
+						children: isCloudConnected ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [
+							/* @__PURE__ */ (0, import_jsx_runtime.jsx)(Cloud, { className: "w-3.5 h-3.5 text-emerald-700 shrink-0" }),
+							/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+								className: "hidden sm:inline",
+								children: "متصل بـ Google Sheets 🟢"
+							}),
+							/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+								className: "sm:hidden",
+								children: "متصل بالسحابة 🟢"
+							})
+						] }) : /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(CloudOff, { className: "w-3.5 h-3.5 text-amber-700 shrink-0" }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: "وضع محلي 🟡" })] })
 					}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-						className: "text-sm font-bold text-stone-700 tabular-nums whitespace-nowrap",
+						className: "text-xs sm:text-sm font-bold text-stone-700 tabular-nums truncate",
 						children: formatArabicDateFull(todayIso)
 					})]
 				}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-					className: "flex items-center gap-2",
-					children: [
-						/* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
-							role: "group",
-							"aria-label": "التحكم في حجم الخط",
-							className: "inline-flex items-center rounded-xl border border-stone-200 bg-white p-0.5",
-							children: [
-								"sm",
-								"md",
-								"lg"
-							].map((size) => {
-								const label = size === "sm" ? "A-" : size === "md" ? "A" : "A+";
-								const active = fontSize === size;
-								return /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
-									type: "button",
-									onClick: () => onFontSizeChange(size),
-									"aria-pressed": active,
-									className: `px-2.5 py-1 rounded-lg text-xs font-bold transition-colors ${active ? "bg-stone-900 text-white" : "text-stone-600 hover:bg-stone-100"}`,
-									children: label
-								}, size);
-							})
-						}),
-						/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
+					className: "flex flex-col sm:flex-row sm:flex-wrap lg:flex-nowrap items-stretch sm:items-center sm:justify-end gap-2 w-full lg:w-auto min-w-0",
+					children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+						className: "grid grid-cols-2 sm:flex sm:items-center gap-2 sm:order-2",
+						children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
 							type: "button",
 							onClick: onOpenChurchBirthdays,
 							"aria-label": `أعياد الميلاد اليوم في كل الأسر (${stats.todayBirthdaysTotal})`,
-							className: `relative inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border text-xs font-extrabold transition-colors whitespace-nowrap shrink-0 ${stats.todayBirthdaysTotal > 0 ? "border-rose-300 bg-rose-50 text-rose-900 hover:bg-rose-100" : "border-stone-200 bg-white text-stone-700 hover:bg-stone-50"}`,
+							className: `relative inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl border text-xs font-extrabold transition-colors whitespace-nowrap ${stats.todayBirthdaysTotal > 0 ? "border-rose-300 bg-rose-50 text-rose-900 hover:bg-rose-100" : "border-stone-200 bg-white text-stone-700 hover:bg-stone-50"}`,
 							children: [
-								/* @__PURE__ */ (0, import_jsx_runtime.jsx)(Cake, { className: `w-3.5 h-3.5 ${stats.todayBirthdaysTotal > 0 ? "text-rose-600" : "text-amber-700"}` }),
+								/* @__PURE__ */ (0, import_jsx_runtime.jsx)(Cake, { className: `w-3.5 h-3.5 shrink-0 ${stats.todayBirthdaysTotal > 0 ? "text-rose-600" : "text-amber-700"}` }),
 								/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: "أعياد الميلاد" }),
 								/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
 									"data-testid": "home-today-birthdays-count",
@@ -71635,61 +72021,81 @@ var HomeDashboard = ({ families, members, logs, todayIso, isCloudConnected, isSy
 									children: stats.todayBirthdaysTotal
 								})
 							]
-						}),
-						/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
+						}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
 							type: "button",
 							onClick: onOpenNotificationCenter,
 							"aria-label": "مركز إشعارات الأسر",
-							className: `relative inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border text-xs font-extrabold transition-colors whitespace-nowrap shrink-0 ${enabledNotifFamiliesCount > 0 || unreadNotificationsCount > 0 ? "border-amber-300 bg-amber-50 text-amber-950 hover:bg-amber-100" : "border-stone-200 bg-white text-stone-700 hover:bg-stone-50"}`,
+							className: `relative inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl border text-xs font-extrabold transition-colors whitespace-nowrap ${enabledNotifFamiliesCount > 0 || unreadNotificationsCount > 0 ? "border-amber-300 bg-amber-50 text-amber-950 hover:bg-amber-100" : "border-stone-200 bg-white text-stone-700 hover:bg-stone-50"}`,
 							children: [
-								enabledNotifFamiliesCount > 0 || unreadNotificationsCount > 0 ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(BellRing, { className: "w-3.5 h-3.5 text-amber-700" }) : /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Bell, { className: "w-3.5 h-3.5 text-stone-500" }),
-								/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-									className: "hidden sm:inline",
-									children: "الإشعارات"
-								}),
+								enabledNotifFamiliesCount > 0 || unreadNotificationsCount > 0 ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(BellRing, { className: "w-3.5 h-3.5 text-amber-700 shrink-0" }) : /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Bell, { className: "w-3.5 h-3.5 text-stone-500 shrink-0" }),
+								/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: "الإشعارات" }),
 								unreadNotificationsCount > 0 && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
 									className: "px-1.5 py-0.5 rounded-md bg-rose-600 text-white text-[10px] font-black tabular-nums leading-none",
 									children: unreadNotificationsCount
 								})
 							]
-						}),
-						/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
-							type: "button",
-							onClick: onRefresh,
-							disabled: isSyncing,
-							className: "inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-stone-200 bg-white text-stone-700 hover:bg-stone-50 text-xs font-bold transition-colors whitespace-nowrap shrink-0 disabled:opacity-60",
-							children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(RefreshCw, { className: `w-3.5 h-3.5 ${isSyncing ? "animate-spin" : ""}` }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: "تحديث" })]
-						}),
-						/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
-							type: "button",
-							onClick: onOpenSettings,
-							className: "inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-stone-900 text-white hover:bg-stone-800 text-xs font-bold transition-colors whitespace-nowrap shrink-0",
-							children: [
-								/* @__PURE__ */ (0, import_jsx_runtime.jsx)(Settings, { className: "w-3.5 h-3.5" }),
-								/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-									className: "hidden sm:inline",
-									children: "إعدادات Google Sheets"
-								}),
-								/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-									className: "sm:hidden",
-									children: "الإعدادات"
+						})]
+					}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+						className: "flex items-center justify-between sm:justify-end gap-1.5 sm:gap-2 sm:contents",
+						children: [
+							/* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
+								role: "group",
+								"aria-label": "التحكم في حجم الخط",
+								className: "inline-flex items-center rounded-xl border border-stone-200 bg-white p-0.5 shrink-0 sm:order-1",
+								children: [
+									"sm",
+									"md",
+									"lg"
+								].map((size) => {
+									const label = size === "sm" ? "A-" : size === "md" ? "A" : "A+";
+									const active = fontSize === size;
+									return /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
+										type: "button",
+										onClick: () => onFontSizeChange(size),
+										"aria-pressed": active,
+										className: `px-2 sm:px-2.5 py-1 rounded-lg text-xs font-bold transition-colors ${active ? "bg-stone-900 text-white" : "text-stone-600 hover:bg-stone-100"}`,
+										children: label
+									}, size);
 								})
-							]
-						})
-					]
+							}),
+							/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
+								type: "button",
+								onClick: onRefresh,
+								disabled: isSyncing,
+								className: "flex-1 sm:flex-none inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl border border-stone-200 bg-white text-stone-700 hover:bg-stone-50 text-xs font-bold transition-colors whitespace-nowrap disabled:opacity-60 sm:order-3",
+								children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(RefreshCw, { className: `w-3.5 h-3.5 shrink-0 ${isSyncing ? "animate-spin" : ""}` }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: "تحديث" })]
+							}),
+							/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
+								type: "button",
+								onClick: onOpenSettings,
+								className: "flex-1 sm:flex-none inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl bg-stone-900 text-white hover:bg-stone-800 text-xs font-bold transition-colors whitespace-nowrap sm:order-4",
+								children: [
+									/* @__PURE__ */ (0, import_jsx_runtime.jsx)(Settings, { className: "w-3.5 h-3.5 shrink-0" }),
+									/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+										className: "hidden sm:inline",
+										children: "إعدادات Google Sheets"
+									}),
+									/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+										className: "sm:hidden",
+										children: "الإعدادات"
+									})
+								]
+							})
+						]
+					})]
 				})]
 			})
 		}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("main", {
-			className: "max-w-7xl mx-auto px-4 sm:px-6 pt-6 space-y-8",
+			className: "max-w-7xl mx-auto px-3 sm:px-6 pt-4 sm:pt-6 space-y-6 sm:space-y-8",
 			children: [
 				/* @__PURE__ */ (0, import_jsx_runtime.jsx)("section", {
-					className: "relative overflow-hidden rounded-3xl bg-gradient-to-l from-[#2A1B12] via-[#432316] to-[#6B2D1B] text-white border border-amber-900/20 px-6 sm:px-10 py-7 sm:py-8",
+					className: "relative overflow-hidden rounded-3xl bg-gradient-to-l from-[#2A1B12] via-[#432316] to-[#6B2D1B] text-white border border-amber-900/20 px-4 sm:px-10 py-6 sm:py-8",
 					children: /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-						className: "relative z-10 flex flex-col lg:flex-row items-center justify-between gap-6",
+						className: "relative z-10 flex flex-col lg:flex-row items-center justify-between gap-5 sm:gap-6",
 						children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-							className: "flex flex-col sm:flex-row items-center gap-6 text-center sm:text-right",
+							className: "flex flex-col sm:flex-row items-center gap-4 sm:gap-6 text-center sm:text-right",
 							children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
-								className: "w-36 sm:w-44 h-36 sm:h-44 shrink-0 flex items-center justify-center",
+								className: "w-28 h-28 sm:w-44 sm:h-44 shrink-0 flex items-center justify-center",
 								children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(PatronVisual, {
 									src: CHURCH_PATRON_IMAGE,
 									alt: "الشهيد العظيم مارجرجس الروماني",
@@ -71703,33 +72109,33 @@ var HomeDashboard = ({ families, members, logs, todayIso, isCloudConnected, isSy
 									}
 								})
 							}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-								className: "space-y-2 max-w-2xl",
+								className: "space-y-1.5 sm:space-y-2 max-w-2xl",
 								children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", {
-									className: "text-amber-200/95 text-sm font-semibold tracking-wide",
+									className: "text-amber-200/95 text-xs sm:text-sm font-semibold tracking-wide",
 									children: "نظام الحضور والمتابعة الروحية والافتقاد"
 								}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("h1", {
-									className: "text-2xl sm:text-3xl lg:text-4xl font-extrabold leading-snug text-balance",
+									className: "text-xl sm:text-3xl lg:text-4xl font-extrabold leading-snug text-balance",
 									children: "أسر كنيسة الشهيد العظيم مارجرجس بأمدرمان - السودان"
 								})]
 							})]
 						}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-							className: "grid grid-cols-2 gap-3 w-full lg:w-auto lg:min-w-[300px] shrink-0",
+							className: "grid grid-cols-2 gap-2.5 sm:gap-3 w-full lg:w-auto lg:min-w-[300px] shrink-0",
 							children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-								className: "rounded-2xl bg-white/10 backdrop-blur-sm border border-white/15 px-5 py-4 text-center",
+								className: "rounded-2xl bg-white/10 backdrop-blur-sm border border-white/15 px-3 sm:px-5 py-3.5 sm:py-4 text-center",
 								children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
 									className: "flex items-center justify-center gap-1.5 text-amber-200 text-xs font-semibold",
-									children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(Users, { className: "w-3.5 h-3.5" }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: "إجمالي المخدومين" })]
+									children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(Users, { className: "w-3.5 h-3.5 shrink-0" }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: "إجمالي المخدومين" })]
 								}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
-									className: "mt-1.5 text-3xl font-extrabold tabular-nums text-white",
+									className: "mt-1.5 text-2xl sm:text-3xl font-extrabold tabular-nums text-white",
 									children: stats.totalMembers
 								})]
 							}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-								className: "rounded-2xl bg-white/10 backdrop-blur-sm border border-white/15 px-5 py-4 text-center",
+								className: "rounded-2xl bg-white/10 backdrop-blur-sm border border-white/15 px-3 sm:px-5 py-3.5 sm:py-4 text-center",
 								children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
 									className: "flex items-center justify-center gap-1.5 text-emerald-200 text-xs font-semibold",
-									children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(UserCheck, { className: "w-3.5 h-3.5" }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: "حضور اليوم" })]
+									children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(UserCheck, { className: "w-3.5 h-3.5 shrink-0" }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: "حضور اليوم" })]
 								}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
-									className: "mt-1.5 text-3xl font-extrabold tabular-nums text-white",
+									className: "mt-1.5 text-2xl sm:text-3xl font-extrabold tabular-nums text-white",
 									children: stats.todayAttendance
 								})]
 							})]
@@ -71741,7 +72147,7 @@ var HomeDashboard = ({ families, members, logs, todayIso, isCloudConnected, isSy
 					children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
 						role: "tablist",
 						"aria-label": "تصفية الأسر حسب المرحلة",
-						className: "flex flex-wrap items-center gap-1.5 bg-stone-100/90 p-1 rounded-2xl border border-stone-200/70",
+						className: "grid grid-cols-2 sm:flex sm:flex-wrap items-center gap-1.5 bg-stone-100/90 p-1 rounded-2xl border border-stone-200/70",
 						children: [
 							"all",
 							"elementary",
@@ -71754,9 +72160,9 @@ var HomeDashboard = ({ families, members, logs, todayIso, isCloudConnected, isSy
 								role: "tab",
 								"aria-selected": active,
 								onClick: () => setStageFilter(stage),
-								className: `px-3.5 py-2 rounded-xl text-xs sm:text-sm font-bold transition-colors whitespace-nowrap ${active ? "bg-white text-stone-900 shadow-sm" : "text-stone-600 hover:text-stone-900"}`,
+								className: `px-2.5 sm:px-3.5 py-2 rounded-xl text-xs sm:text-sm font-bold transition-colors text-center truncate ${active ? "bg-white text-stone-900 shadow-sm" : "text-stone-600 hover:text-stone-900"}`,
 								children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: STAGE_LABELS[stage] }), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", {
-									className: "mr-1.5 text-stone-400 tabular-nums",
+									className: "mr-1 text-stone-400 tabular-nums",
 									children: [
 										"(",
 										stageCounts[stage] ?? 0,
@@ -71768,13 +72174,13 @@ var HomeDashboard = ({ families, members, logs, todayIso, isCloudConnected, isSy
 					}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
 						type: "button",
 						onClick: onAddFamily,
-						className: "inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl border border-stone-300 bg-white text-stone-800 hover:bg-stone-50 hover:border-stone-400 text-sm font-bold transition-colors whitespace-nowrap shrink-0",
+						className: "w-full sm:w-auto inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl border border-stone-300 bg-white text-stone-800 hover:bg-stone-50 hover:border-stone-400 text-sm font-bold transition-colors whitespace-nowrap shrink-0",
 						children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(Plus, { className: "w-4 h-4" }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: "إضافة أسرة جديدة" })]
 					})]
 				}),
 				/* @__PURE__ */ (0, import_jsx_runtime.jsx)("section", {
 					"aria-label": "قائمة أسر الكنيسة",
-					className: "grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-5",
+					className: "grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4 sm:gap-5",
 					children: visibleFamilies.map((family) => {
 						const palette = FAMILY_THEMES[family.theme] ?? FAMILY_THEMES.indigo;
 						const memberCount = stats.perFamilyMembers.get(family.id) ?? 0;
@@ -71782,16 +72188,16 @@ var HomeDashboard = ({ families, members, logs, todayIso, isCloudConnected, isSy
 						const recordedDays = stats.perFamilyDates.get(family.id)?.size ?? 0;
 						const attendanceRate = memberCount > 0 ? Math.round(todayCount / memberCount * 100) : 0;
 						return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("article", {
-							className: `group relative bg-white rounded-2xl border ${palette.cardBorder} overflow-hidden flex flex-col justify-between transition-all duration-150 hover:shadow-md`,
+							className: `group relative bg-white rounded-2xl border ${palette.cardBorder} overflow-hidden flex flex-col justify-between transition-all duration-150 hover:shadow-md min-w-0`,
 							children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: `h-1.5 w-full bg-gradient-to-l ${palette.cardAccentBg}` }), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-								className: "p-5 flex-1 flex flex-col justify-between gap-4",
+								className: "p-4 sm:p-5 flex-1 flex flex-col justify-between gap-4 min-w-0",
 								children: [
 									/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
 										className: "flex items-start justify-between gap-3",
 										children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
 											className: "space-y-1 min-w-0",
 											children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("h2", {
-												className: "text-lg font-extrabold text-stone-900 leading-snug",
+												className: "text-base sm:text-lg font-extrabold text-stone-900 leading-snug",
 												children: family.name
 											}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
 												className: "flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-stone-500 font-medium",
@@ -71813,66 +72219,66 @@ var HomeDashboard = ({ families, members, logs, todayIso, isCloudConnected, isSy
 										})]
 									}),
 									/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-										className: "flex items-end justify-between gap-4 pt-1",
+										className: "flex items-end justify-between gap-3 sm:gap-4 pt-1 min-w-0",
 										children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-											className: "grid grid-cols-2 gap-2.5 flex-1",
+											className: "grid grid-cols-2 gap-2 sm:gap-2.5 flex-1 min-w-0",
 											children: [
 												/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-													className: "rounded-xl bg-stone-50 border border-stone-100 px-3 py-2.5",
+													className: "rounded-xl bg-stone-50 border border-stone-100 px-2.5 sm:px-3 py-2 sm:py-2.5",
 													children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
-														className: "text-[11px] font-medium text-stone-500",
+														className: "text-[11px] font-medium text-stone-500 truncate",
 														children: "المخدومون"
 													}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
-														className: "mt-0.5 text-xl font-extrabold text-stone-900 tabular-nums",
+														className: "mt-0.5 text-lg sm:text-xl font-extrabold text-stone-900 tabular-nums",
 														children: memberCount
 													})]
 												}),
 												/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-													className: "rounded-xl bg-stone-50 border border-stone-100 px-3 py-2.5",
+													className: "rounded-xl bg-stone-50 border border-stone-100 px-2.5 sm:px-3 py-2 sm:py-2.5",
 													children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
-														className: "text-[11px] font-medium text-stone-500",
+														className: "text-[11px] font-medium text-stone-500 truncate",
 														children: "حضور اليوم"
 													}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
-														className: "mt-0.5 text-xl font-extrabold text-emerald-700 tabular-nums",
+														className: "mt-0.5 text-lg sm:text-xl font-extrabold text-emerald-700 tabular-nums",
 														children: todayCount
 													})]
 												}),
 												/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-													className: "rounded-xl bg-stone-50 border border-stone-100 px-3 py-2.5",
+													className: "rounded-xl bg-stone-50 border border-stone-100 px-2.5 sm:px-3 py-2 sm:py-2.5",
 													children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
-														className: "text-[11px] font-medium text-stone-500",
+														className: "text-[11px] font-medium text-stone-500 truncate",
 														children: "نسبة الحضور"
 													}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-														className: "mt-0.5 text-base font-bold text-stone-800 tabular-nums",
+														className: "mt-0.5 text-sm sm:text-base font-bold text-stone-800 tabular-nums",
 														children: [attendanceRate, "%"]
 													})]
 												}),
 												/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-													className: "rounded-xl bg-stone-50 border border-stone-100 px-3 py-2.5",
+													className: "rounded-xl bg-stone-50 border border-stone-100 px-2.5 sm:px-3 py-2 sm:py-2.5",
 													children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
-														className: "text-[11px] font-medium text-stone-500",
+														className: "text-[11px] font-medium text-stone-500 truncate",
 														children: "الأيام المسجلة"
 													}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
-														className: "mt-0.5 text-base font-bold text-stone-800 tabular-nums",
+														className: "mt-0.5 text-sm sm:text-base font-bold text-stone-800 tabular-nums",
 														children: recordedDays
 													})]
 												})
 											]
 										}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
-											className: "w-[112px] h-36 shrink-0 flex items-end justify-center",
+											className: "w-[92px] sm:w-[112px] h-32 sm:h-36 shrink-0 flex items-end justify-center",
 											children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(PatronVisual, {
 												src: family.patronImage,
 												alt: family.patronName ? `شفيع ${family.name}: ${family.patronName}` : family.name,
 												transform: family.patronTransform,
-												heightClass: "h-36 w-full",
+												heightClass: "h-32 sm:h-36 w-full",
 												fallbackColor: palette.swatch
 											})
 										})]
 									}),
 									/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-										className: "pt-3 border-t border-stone-100 flex items-center justify-between gap-3",
+										className: "pt-3 border-t border-stone-100 flex items-center justify-between gap-2.5 min-w-0",
 										children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-											className: "text-xs text-stone-500 font-medium truncate flex items-center gap-1.5",
+											className: "text-xs text-stone-500 font-medium min-w-0 flex flex-wrap items-center gap-1.5",
 											children: [
 												/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", {
 													className: "truncate",
@@ -71892,7 +72298,7 @@ var HomeDashboard = ({ families, members, logs, todayIso, isCloudConnected, isSy
 										}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
 											type: "button",
 											onClick: () => onSelectFamily(family.id),
-											className: `inline-flex items-center gap-2 px-4 py-2 rounded-xl text-white text-sm font-bold transition-colors whitespace-nowrap shrink-0 ${palette.buttonBg}`,
+											className: `inline-flex items-center gap-1.5 sm:gap-2 px-3.5 sm:px-4 py-2 rounded-xl text-white text-xs sm:text-sm font-bold transition-colors whitespace-nowrap shrink-0 ${palette.buttonBg}`,
 											children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: "فتح السجل" }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)(ArrowLeft, { className: "w-4 h-4" })]
 										})]
 									})
@@ -71906,7 +72312,7 @@ var HomeDashboard = ({ families, members, logs, todayIso, isCloudConnected, isSy
 	});
 };
 // src/components/NotificationCenterModal.tsx
-var NotificationCenterModal = ({ open, families, prefs, alerts, readIds, browserPermission, onRequestBrowserPermission, onSendTestNotification, onMarkRead, onMarkAllRead, onOpenFamily, onClose }) => {
+var NotificationCenterModal = ({ open, families, prefs, alerts, readIds, browserPermission, soundEnabled, soundPlaying, onToggleSound, onPreviewSound, onRequestBrowserPermission, onSendTestNotification, onMarkRead, onMarkAllRead, onOpenFamily, onClose }) => {
 	const [filterKind, setFilterKind] = (0, import_react.useState)("all");
 	const enabledFamilies = (0, import_react.useMemo)(() => families.filter((f) => getFamilyNotificationSetting(prefs, f.id).enabled), [families, prefs]);
 	const visibleAlerts = (0, import_react.useMemo)(() => {
@@ -71965,17 +72371,33 @@ var NotificationCenterModal = ({ open, families, prefs, alerts, readIds, browser
 							]
 						}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
 							className: "flex flex-wrap items-center gap-2",
-							children: [browserPermission === "default" && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
-								type: "button",
-								onClick: onRequestBrowserPermission,
-								className: "inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-bold",
-								children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(Bell, { className: "w-3 h-3" }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: "تفعيل إشعارات الجهاز" })]
-							}), enabledFamilies.length > 0 && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
-								type: "button",
-								onClick: onSendTestNotification,
-								className: "inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-stone-300 bg-white hover:bg-stone-100 text-stone-800 text-[11px] font-bold",
-								children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(Send, { className: "w-3 h-3 text-amber-700" }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: "إشعار تجريبي" })]
-							})]
+							children: [
+								browserPermission === "default" && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
+									type: "button",
+									onClick: onRequestBrowserPermission,
+									className: "inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-bold",
+									children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(Bell, { className: "w-3 h-3" }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: "تفعيل إشعارات الجهاز" })]
+								}),
+								/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
+									type: "button",
+									onClick: () => onToggleSound(!soundEnabled),
+									"aria-pressed": soundEnabled,
+									className: `inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border text-[11px] font-bold transition-colors ${soundEnabled ? "border-amber-300 bg-amber-50 text-amber-950 hover:bg-amber-100" : "border-stone-300 bg-white text-stone-500 hover:bg-stone-100"}`,
+									children: [soundEnabled ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Volume2, { className: "w-3.5 h-3.5 text-amber-700" }) : /* @__PURE__ */ (0, import_jsx_runtime.jsx)(VolumeX, { className: "w-3.5 h-3.5 text-stone-400" }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: soundEnabled ? "النغمة المميزة: مفعّلة" : "النغمة: مكتومة" })]
+								}),
+								/* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
+									type: "button",
+									onClick: onPreviewSound,
+									className: `inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border text-[11px] font-bold transition-colors ${soundPlaying ? "border-rose-300 bg-rose-600 text-white hover:bg-rose-700" : "border-stone-300 bg-white hover:bg-stone-100 text-stone-800"}`,
+									children: soundPlaying ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(Square, { className: "w-3 h-3 fill-current" }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: "إيقاف النغمة" })] }) : /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(Volume2, { className: "w-3.5 h-3.5 text-amber-700" }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: "سماع النغمة (5 ثوانٍ)" })] })
+								}),
+								/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
+									type: "button",
+									onClick: () => onSendTestNotification(filterKind === "birthday" ? "birthday" : "visitation"),
+									className: "inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-stone-300 bg-white hover:bg-stone-100 text-stone-800 text-[11px] font-bold",
+									children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(Send, { className: "w-3 h-3 text-amber-700" }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: "إشعار تجريبي" })]
+								})
+							]
 						})]
 					}), enabledFamilies.length === 0 ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("p", {
 						className: "text-xs text-stone-600 leading-relaxed",
@@ -72042,9 +72464,10 @@ var NotificationCenterModal = ({ open, families, prefs, alerts, readIds, browser
 							className: `rounded-2xl border p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3 ${isRead ? "bg-stone-50/70 border-stone-200 opacity-75" : item.kind === "birthday" ? "bg-pink-50/50 border-pink-200" : "bg-amber-50/50 border-amber-200"}`,
 							children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
 								className: "flex items-start gap-2.5 min-w-0",
-								children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
-									className: `w-8 h-8 rounded-xl flex items-center justify-center shrink-0 mt-0.5 ${item.kind === "birthday" ? "bg-pink-100 text-pink-700" : "bg-amber-100 text-amber-800"}`,
-									children: item.kind === "birthday" ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Cake, { className: "w-4 h-4" }) : /* @__PURE__ */ (0, import_jsx_runtime.jsx)(HeartHandshake, { className: "w-4 h-4" })
+								children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("img", {
+									src: item.kind === "birthday" ? "./icons/notif-cake.png" : "./icons/notif-cross.png",
+									alt: item.kind === "birthday" ? "تورطة عيد الميلاد" : "صليب الافتقاد",
+									className: "w-9 h-9 rounded-full shrink-0 mt-0.5 object-contain"
 								}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
 									className: "min-w-0",
 									children: [
@@ -72133,7 +72556,15 @@ var ToastContainer = ({ toasts, onDismiss }) => {
 				role: "status",
 				className: `flex items-center gap-3 px-4 py-3 rounded-xl border shadow-lg text-sm font-medium ${style}`,
 				children: [
-					/* @__PURE__ */ (0, import_jsx_runtime.jsx)(Icon, { className: "w-4 h-4 shrink-0" }),
+					toast.iconKind === "birthday" ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("img", {
+						src: "./icons/notif-cake.png",
+						alt: "أيقونة عيد الميلاد",
+						className: "w-7 h-7 rounded-full shrink-0 object-contain"
+					}) : toast.iconKind === "visitation" ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("img", {
+						src: "./icons/notif-cross.png",
+						alt: "صليب الافتقاد",
+						className: "w-7 h-7 rounded-full shrink-0 object-contain"
+					}) : /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Icon, { className: "w-4 h-4 shrink-0" }),
 					/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
 						className: "flex-1 leading-snug",
 						children: toast.message
@@ -72248,6 +72679,8 @@ function App() {
 	const [readNotifIds, setReadNotifIds] = (0, import_react.useState)(loadReadNotificationIds);
 	const [browserPermission, setBrowserPermission] = (0, import_react.useState)(getBrowserNotificationStatus);
 	const [notifTick, setNotifTick] = (0, import_react.useState)(0);
+	const [soundEnabled, setSoundEnabled] = (0, import_react.useState)(isNotificationSoundEnabled);
+	const [soundPlaying, setSoundPlaying] = (0, import_react.useState)(false);
 	const [confirmState, setConfirmState] = (0, import_react.useState)({
 		open: false,
 		title: "",
@@ -72260,16 +72693,17 @@ function App() {
 	const syncUrlRef = (0, import_react.useRef)(syncConfig.scriptUrl);
 	syncUrlRef.current = syncConfig.scriptUrl;
 	const todayIso = (0, import_react.useMemo)(() => getTodayIsoDate(), [notifTick]);
-	const pushToast = (0, import_react.useCallback)((type, message) => {
+	const pushToast = (0, import_react.useCallback)((type, message, iconKind) => {
 		const id = `t_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
 		setToasts((prev) => [...prev.slice(-3), {
 			id,
 			type,
-			message
+			message,
+			iconKind
 		}]);
 		setTimeout(() => {
 			setToasts((prev) => prev.filter((t) => t.id !== id));
-		}, 4800);
+		}, 6200);
 	}, []);
 	const dismissToast = (0, import_react.useCallback)((id) => {
 		setToasts((prev) => prev.filter((t) => t.id !== id));
@@ -72300,6 +72734,12 @@ function App() {
 	}, [readNotifIds]);
 	(0, import_react.useEffect)(() => {
 		if (getBrowserNotificationStatus() === "granted") registerNotificationServiceWorker();
+		const unsubAudio = subscribeNotificationSoundState(setSoundPlaying);
+		const onFirstGesture = () => {
+			primeNotificationAudio();
+		};
+		window.addEventListener("pointerdown", onFirstGesture, { passive: true });
+		window.addEventListener("keydown", onFirstGesture, { passive: true });
 		const interval = window.setInterval(() => setNotifTick((n) => n + 1), 9e5);
 		const onVisible = () => {
 			if (document.visibilityState === "visible") {
@@ -72309,6 +72749,9 @@ function App() {
 		};
 		document.addEventListener("visibilitychange", onVisible);
 		return () => {
+			unsubAudio();
+			window.removeEventListener("pointerdown", onFirstGesture);
+			window.removeEventListener("keydown", onFirstGesture);
 			window.clearInterval(interval);
 			document.removeEventListener("visibilitychange", onVisible);
 		};
@@ -72780,34 +73223,39 @@ function App() {
 		const sent = loadSentBrowserNotifIds();
 		const unsent = allActiveNotifications.filter((n) => !sent.has(n.id) && !readNotifIds.has(n.id));
 		if (unsent.length === 0) return;
-		const todayBirthdays = unsent.filter((n) => n.kind === "birthday" && n.badgeLabel.includes("اليوم"));
-		const otherAlerts = unsent.filter((n) => !(n.kind === "birthday" && n.badgeLabel.includes("اليوم")));
-		let summaryTitle = `تنبيهات أسر كنيسة مارجرجس (${unsent.length})`;
-		let summaryBody = "";
-		if (todayBirthdays.length > 0 && otherAlerts.length === 0) {
-			if (todayBirthdays.length === 1) {
-				summaryTitle = todayBirthdays[0].title;
-				summaryBody = todayBirthdays[0].body;
-			} else {
+		const unsentBirthdays = unsent.filter((n) => n.kind === "birthday");
+		const unsentVisitations = unsent.filter((n) => n.kind === "visitation");
+		const canDispatchBrowser = getBrowserNotificationStatus() === "granted";
+		if (unsentBirthdays.length > 0) {
+			const todayBirthdays = unsentBirthdays.filter((n) => n.badgeLabel.includes("اليوم"));
+			let bdayTitle;
+			let bdayBody;
+			if (todayBirthdays.length === 1 && unsentBirthdays.length === 1) {
+				bdayTitle = todayBirthdays[0].title;
+				bdayBody = todayBirthdays[0].body;
+			} else if (todayBirthdays.length > 0) {
 				const names = todayBirthdays.slice(0, 3).map((b) => b.memberName).join("، ");
 				const more = todayBirthdays.length > 3 ? ` وآخرين (${todayBirthdays.length})` : "";
-				summaryTitle = `الليلة أعياد ميلاد في الكنيسة (${todayBirthdays.length}) 🎂`;
-				summaryBody = `الليلة عيد ميلاد ${names}${more} — افتح قائمة أعياد الميلاد لتهنئتهم الآن!`;
+				bdayTitle = `الليلة أعياد ميلاد في الكنيسة (${todayBirthdays.length}) 🎂`;
+				bdayBody = `الليلة عيد ميلاد ${names}${more} — افتح قائمة أعياد الميلاد لتهنئتهم الآن!`;
+			} else if (unsentBirthdays.length === 1) {
+				bdayTitle = unsentBirthdays[0].title;
+				bdayBody = unsentBirthdays[0].body;
+			} else {
+				bdayTitle = `أعياد ميلاد قريبة (${unsentBirthdays.length}) 🎂`;
+				bdayBody = `أبرزها: ${unsentBirthdays[0].title} — ${unsentBirthdays[0].body}`;
 			}
-		} else if (todayBirthdays.length > 0) {
-			summaryTitle = `${todayBirthdays[0].title} وتنبيهات أخرى (${unsent.length})`;
-			summaryBody = `الليلة عيد ميلاد ${todayBirthdays.map((b) => b.memberName).slice(0, 2).join(" و")}، بالإضافة إلى ${otherAlerts.length} تنبيه متابعة وافتقاد.`;
-		} else {
-			const birthdays = unsent.filter((n) => n.kind === "birthday");
-			const visitations = unsent.filter((n) => n.kind === "visitation");
-			const summaryParts = [];
-			if (birthdays.length > 0) summaryParts.push(`${birthdays.length} عيد ميلاد`);
-			if (visitations.length > 0) summaryParts.push(`${visitations.length} حالة افتقاد`);
-			const firstItem = unsent[0];
-			summaryBody = unsent.length === 1 ? `${firstItem.title} — ${firstItem.body}` : `لديك ${summaryParts.join(" و")} في الأسر المفعّلة — أبرزها: ${firstItem.title}`;
+			pushToast("info", `${bdayTitle}: ${bdayBody}`, "birthday");
+			if (canDispatchBrowser) dispatchBrowserNotification(bdayTitle, bdayBody, `stgeorge-bday-${todayIso}`, "birthday");
 		}
-		pushToast("info", `${summaryTitle}: ${summaryBody}`);
-		if (getBrowserNotificationStatus() === "granted") dispatchBrowserNotification(summaryTitle, summaryBody, `stgeorge-digest-${todayIso}`);
+		if (unsentVisitations.length > 0) {
+			const firstVisit = unsentVisitations[0];
+			const visitTitle = unsentVisitations.length === 1 ? firstVisit.title : `تنبيهات افتقاد أسر كنيسة مارجرجس (${unsentVisitations.length})`;
+			const visitBody = unsentVisitations.length === 1 ? firstVisit.body : `لديك ${unsentVisitations.length} حالة افتقاد في الأسر المفعّلة — أبرزها: ${firstVisit.title}`;
+			pushToast("info", `${visitTitle}: ${visitBody}`, "visitation");
+			if (canDispatchBrowser) dispatchBrowserNotification(visitTitle, visitBody, `stgeorge-visit-${todayIso}`, "visitation");
+		}
+		playNotificationSound({ variant: unsentBirthdays.length > 0 ? "birthday" : "default" });
 		for (const item of unsent) sent.add(item.id);
 		saveSentBrowserNotifIds(sent);
 	}, [
@@ -72842,17 +73290,38 @@ function App() {
 			pushToast("success", `تم تفعيل إشعارات «${familyName}»! ستصلك تنبيهات أعياد الميلاد والافتقاد تلقائياً.`);
 		} else if (patch.enabled === false && current.enabled) pushToast("info", `تم إيقاف إشعارات «${familyName}».`);
 	}, [pushToast]);
-	const handleSendTestNotification = (0, import_react.useCallback)(async (family) => {
-		const targetName = family ? family.name : "الأسر المفعّلة";
-		const title = `إشعار تجريبي — ${targetName}`;
-		const body = `الإشعارات تعمل بنجاح 100% في ${targetName}! ستصلك تنبيهات أعياد الميلاد وحالات الافتقاد فور تحققها.`;
-		pushToast("success", `${title}: ${body}`);
+	const handleToggleNotificationSound = (0, import_react.useCallback)((enabled) => {
+		setNotificationSoundEnabled(enabled);
+		setSoundEnabled(enabled);
+		if (enabled) pushToast("success", "تم تفعيل نغمة الإشعارات المميزة (5 ثوانٍ).");
+		else pushToast("info", "تم كتم نغمة الإشعارات.");
+	}, [pushToast]);
+	const handlePreviewNotificationSound = (0, import_react.useCallback)(() => {
+		if (soundPlaying) {
+			stopNotificationSound();
+			return;
+		}
+		playNotificationSound({
+			variant: "default",
+			force: true
+		});
+	}, [soundPlaying]);
+	const handleSendTestNotification = (0, import_react.useCallback)(async (family, kind = "visitation") => {
+		const targetName = family ? family.name : "أسر كنيسة مارجرجس";
+		const isBirthday = kind === "birthday";
+		const title = isBirthday ? `إشعار تجريبي لعيد ميلاد — ${targetName}` : `إشعار تجريبي للافتقاد — ${targetName}`;
+		const body = isBirthday ? `إشعارات أعياد الميلاد والنغمة المميزة تعمل بنجاح 100% في ${targetName}!` : `إشعارات الافتقاد والنغمة المميزة تعمل بنجاح 100% في ${targetName}!`;
+		pushToast("success", `${title}: ${body}`, kind);
+		playNotificationSound({
+			variant: isBirthday ? "birthday" : "default",
+			force: true
+		});
 		let perm = getBrowserNotificationStatus();
 		if (perm === "default") {
 			perm = await requestBrowserNotificationPermission();
 			setBrowserPermission(perm);
 		}
-		if (perm === "granted") await dispatchBrowserNotification(title, body, `stgeorge-test-${Date.now()}`);
+		if (perm === "granted") await dispatchBrowserNotification(title, body, `stgeorge-test-${kind}-${Date.now()}`, kind);
 	}, [pushToast]);
 	const handleMarkNotifRead = (0, import_react.useCallback)((id) => {
 		setReadNotifIds((prev) => {
@@ -72905,9 +73374,13 @@ function App() {
 			browserPermission,
 			onUpdateNotificationSetting: (patch) => handleUpdateFamilyNotificationSetting(selectedFamily.id, selectedFamily.name, patch),
 			onRequestBrowserPermission: handleRequestBrowserPermission,
-			onSendTestNotification: () => handleSendTestNotification(selectedFamily),
+			onSendTestNotification: (kind) => handleSendTestNotification(selectedFamily, kind),
 			onMarkNotifRead: handleMarkNotifRead,
 			onMarkAllNotifRead: handleMarkAllNotifRead,
+			soundEnabled,
+			soundPlaying,
+			onToggleSound: handleToggleNotificationSound,
+			onPreviewSound: handlePreviewNotificationSound,
 			onNotifySuccess: (msg) => pushToast("success", msg),
 			onNotifyError: (msg) => pushToast("error", msg),
 			churchTodayBirthdaysCount: todayChurchBirthdayAlerts.length,
@@ -72965,8 +73438,12 @@ function App() {
 			alerts: allActiveNotifications,
 			readIds: readNotifIds,
 			browserPermission,
+			soundEnabled,
+			soundPlaying,
+			onToggleSound: handleToggleNotificationSound,
+			onPreviewSound: handlePreviewNotificationSound,
 			onRequestBrowserPermission: handleRequestBrowserPermission,
-			onSendTestNotification: () => handleSendTestNotification(),
+			onSendTestNotification: (kind) => handleSendTestNotification(void 0, kind),
 			onMarkRead: handleMarkNotifRead,
 			onMarkAllRead: handleMarkAllNotifRead,
 			onOpenFamily: (id) => {

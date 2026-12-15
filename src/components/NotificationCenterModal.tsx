@@ -3,12 +3,13 @@ import {
   ArrowLeft,
   Bell,
   BellRing,
-  Cake,
   Check,
   CheckCheck,
-  HeartHandshake,
   Phone,
   Send,
+  Square,
+  Volume2,
+  VolumeX,
   X,
 } from 'lucide-react';
 import type {
@@ -30,8 +31,12 @@ interface Props {
   alerts: AppNotificationItem[];
   readIds: Set<string>;
   browserPermission: BrowserNotifPermissionState;
+  soundEnabled: boolean;
+  soundPlaying: boolean;
+  onToggleSound: (enabled: boolean) => void;
+  onPreviewSound: () => void;
   onRequestBrowserPermission: () => void;
-  onSendTestNotification: () => void;
+  onSendTestNotification: (kind?: 'visitation' | 'birthday') => void;
   onMarkRead: (id: string) => void;
   onMarkAllRead: (ids: string[]) => void;
   onOpenFamily: (familyId: string) => void;
@@ -45,6 +50,10 @@ export const NotificationCenterModal: React.FC<Props> = ({
   alerts,
   readIds,
   browserPermission,
+  soundEnabled,
+  soundPlaying,
+  onToggleSound,
+  onPreviewSound,
   onRequestBrowserPermission,
   onSendTestNotification,
   onMarkRead,
@@ -124,16 +133,54 @@ export const NotificationCenterModal: React.FC<Props> = ({
                     <span>تفعيل إشعارات الجهاز</span>
                   </button>
                 )}
-                {enabledFamilies.length > 0 && (
-                  <button
-                    type="button"
-                    onClick={onSendTestNotification}
-                    className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-stone-300 bg-white hover:bg-stone-100 text-stone-800 text-[11px] font-bold"
-                  >
-                    <Send className="w-3 h-3 text-amber-700" />
-                    <span>إشعار تجريبي</span>
-                  </button>
-                )}
+                <button
+                  type="button"
+                  onClick={() => onToggleSound(!soundEnabled)}
+                  aria-pressed={soundEnabled}
+                  className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border text-[11px] font-bold transition-colors ${
+                    soundEnabled
+                      ? 'border-amber-300 bg-amber-50 text-amber-950 hover:bg-amber-100'
+                      : 'border-stone-300 bg-white text-stone-500 hover:bg-stone-100'
+                  }`}
+                >
+                  {soundEnabled ? (
+                    <Volume2 className="w-3.5 h-3.5 text-amber-700" />
+                  ) : (
+                    <VolumeX className="w-3.5 h-3.5 text-stone-400" />
+                  )}
+                  <span>{soundEnabled ? 'النغمة المميزة: مفعّلة' : 'النغمة: مكتومة'}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={onPreviewSound}
+                  className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border text-[11px] font-bold transition-colors ${
+                    soundPlaying
+                      ? 'border-rose-300 bg-rose-600 text-white hover:bg-rose-700'
+                      : 'border-stone-300 bg-white hover:bg-stone-100 text-stone-800'
+                  }`}
+                >
+                  {soundPlaying ? (
+                    <>
+                      <Square className="w-3 h-3 fill-current" />
+                      <span>إيقاف النغمة</span>
+                    </>
+                  ) : (
+                    <>
+                      <Volume2 className="w-3.5 h-3.5 text-amber-700" />
+                      <span>سماع النغمة (5 ثوانٍ)</span>
+                    </>
+                  )}
+                </button>
+                <button
+                  type="button"
+                  onClick={() =>
+                    onSendTestNotification(filterKind === 'birthday' ? 'birthday' : 'visitation')
+                  }
+                  className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-stone-300 bg-white hover:bg-stone-100 text-stone-800 text-[11px] font-bold"
+                >
+                  <Send className="w-3 h-3 text-amber-700" />
+                  <span>إشعار تجريبي</span>
+                </button>
               </div>
             </div>
 
@@ -231,19 +278,15 @@ export const NotificationCenterModal: React.FC<Props> = ({
                         }`}
                       >
                         <div className="flex items-start gap-2.5 min-w-0">
-                          <div
-                            className={`w-8 h-8 rounded-xl flex items-center justify-center shrink-0 mt-0.5 ${
+                          <img
+                            src={
                               item.kind === 'birthday'
-                                ? 'bg-pink-100 text-pink-700'
-                                : 'bg-amber-100 text-amber-800'
-                            }`}
-                          >
-                            {item.kind === 'birthday' ? (
-                              <Cake className="w-4 h-4" />
-                            ) : (
-                              <HeartHandshake className="w-4 h-4" />
-                            )}
-                          </div>
+                                ? './icons/notif-cake.png'
+                                : './icons/notif-cross.png'
+                            }
+                            alt={item.kind === 'birthday' ? 'تورطة عيد الميلاد' : 'صليب الافتقاد'}
+                            className="w-9 h-9 rounded-full shrink-0 mt-0.5 object-contain"
+                          />
                           <div className="min-w-0">
                             <div className="flex flex-wrap items-center gap-2">
                               <span className="text-xs font-extrabold text-stone-900">

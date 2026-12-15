@@ -39,7 +39,12 @@ import {
   computeFamilyNotifications,
   createDefaultFamilyNotificationSetting,
   mergeNotificationLists,
+  resolveNotificationIconUrls,
 } from './notifications';
+import {
+  buildNotificationChimeSequence,
+  getChimeSequenceDurationSec,
+} from './notificationSound';
 import type { AttendanceLog, Member, Tombstone } from '../types';
 
 test('normalizeArabic handles hamza, ta marbuta, alef maksura, and diacritics', () => {
@@ -576,6 +581,50 @@ test('birthday windows accurately separate today, past week, and next week acros
   assert.equal(merged.length, 2);
 });
 
+test('signature notification chime repeats 3 prominent bursts over ~5 seconds with audible non-clipping notes', () => {
+  for (const variant of ['default', 'birthday'] as const) {
+    const seq = buildNotificationChimeSequence(variant);
+    const burstIndices = new Set(seq.map((e) => e.burstIndex));
+    assert.equal(burstIndices.size, 3);
+    assert.equal(seq.length, 12);
 
+    const totalSec = getChimeSequenceDurationSec(seq);
+    assert.ok(totalSec >= 4.8 && totalSec <= 5.2, `Expected ~5s duration, got ${totalSec}s`);
 
+    for (const ev of seq) {
+      assert.ok(ev.freqHz >= 500 && ev.freqHz <= 2500);
+      assert.ok(ev.gain > 0.2 && ev.gain <= 0.7);
+      assert.ok(ev.durationSec > 0.2);
+    }
+  }
+});
 
+test('notification icons resolve to Cross PNGs for visitation and Cake PNGs for birthdays across root and subpath deployments', () => {
+  const rootVisit = resolveNotificationIconUrls('visitation', 'https://church.example.com/');
+  assert.equal(rootVisit.icon, 'https://church.example.com/icons/notif-cross.png');
+  assert.equal(rootVisit.badge, 'https://church.example.com/icons/badge-cross.png');
+
+  const rootBday = resolveNotificationIconUrls('birthday', 'https://church.example.com/');
+  assert.equal(rootBday.icon, 'https://church.example.com/icons/notif-cake.png');
+  assert.equal(rootBday.badge, 'https://church.example.com/icons/badge-cake.png');
+
+  // GitHub Pages subpath & app bridge resolution
+  const ghVisit = resolveNotificationIconUrls(
+    'visitation',
+    'https://user.github.io/stgeorge-omdurman/app/index.html'
+  );
+  assert.equal(ghVisit.icon, 'https://user.github.io/stgeorge-omdurman/app/icons/notif-cross.png');
+  assert.equal(ghVisit.badge, 'https://user.github.io/stgeorge-omdurman/app/icons/badge-cross.png');
+
+  const ghBday = resolveNotificationIconUrls(
+    'birthday',
+    'https://user.github.io/stgeorge-omdurman/'
+  );
+  assert.equal(ghBday.icon, 'https://user.github.io/stgeorge-omdurman/icons/notif-cake.png');
+  assert.equal(ghBday.badge, 'https://user.github.io/stgeorge-omdurman/icons/badge-cake.png');
+
+  // Fallback without base URL still avoids favicon.png
+  const fallback = resolveNotificationIconUrls('visitation', '');
+  assert.equal(fallback.icon, './icons/notif-cross.png');
+  assert.equal(fallback.badge, './icons/badge-cross.png');
+});

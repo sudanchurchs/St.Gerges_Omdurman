@@ -109,6 +109,7 @@ export interface ToastMessage {
   id: string;
   type: 'success' | 'error' | 'info' | 'warning';
   message: string;
+  iconKind?: 'visitation' | 'birthday';
 }
 
 export type PdfPeriodMode = 'week' | 'month' | 'year' | 'custom' | 'all';

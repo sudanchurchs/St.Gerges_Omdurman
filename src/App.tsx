@@ -46,7 +46,16 @@ import {
   saveReadNotificationIds,
   saveSentBrowserNotifIds,
   type BrowserNotifPermissionState,
+  type NotificationIconKind,
 } from './utils/notifications';
+import {
+  isNotificationSoundEnabled,
+  playNotificationSound,
+  primeNotificationAudio,
+  setNotificationSoundEnabled,
+  stopNotificationSound,
+  subscribeNotificationSoundState,
+} from './utils/notificationSound';
 import { sanitizeDatabasePayload } from './utils/security';
 import { AddMemberModal } from './components/AddMemberModal';
 import { ChurchBirthdaysModal } from './components/ChurchBirthdaysModal';
@@ -163,6 +172,8 @@ export default function App() {
     getBrowserNotificationStatus
   );
   const [notifTick, setNotifTick] = useState(0);
+  const [soundEnabled, setSoundEnabled] = useState<boolean>(isNotificationSoundEnabled);
+  const [soundPlaying, setSoundPlaying] = useState<boolean>(false);
   const [confirmState, setConfirmState] = useState<{
     open: boolean;
     title: string;
@@ -185,13 +196,16 @@ export default function App() {
   // Automatically refreshes across midnight when notifTick fires
   const todayIso = useMemo(() => getTodayIsoDate(), [notifTick]);
 
-  const pushToast = useCallback((type: ToastMessage['type'], message: string) => {
-    const id = `t_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
-    setToasts((prev) => [...prev.slice(-3), { id, type, message }]);
-    setTimeout(() => {
-      setToasts((prev) => prev.filter((t) => t.id !== id));
-    }, 4800);
-  }, []);
+  const pushToast = useCallback(
+    (type: ToastMessage['type'], message: string, iconKind?: NotificationIconKind) => {
+      const id = `t_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+      setToasts((prev) => [...prev.slice(-3), { id, type, message, iconKind }]);
+      setTimeout(() => {
+        setToasts((prev) => prev.filter((t) => t.id !== id));
+      }, 6200);
+    },
+    []
+  );
 
   const dismissToast = useCallback((id: string) => {
     setToasts((prev) => prev.filter((t) => t.id !== id));
@@ -234,11 +248,18 @@ export default function App() {
     saveReadNotificationIds(readNotifIds);
   }, [readNotifIds]);
 
-  // Register lightweight SW if browser permission already granted & check notifications periodically
+  // Register lightweight SW, unlock notification audio on first interaction & check notifications periodically
   useEffect(() => {
     if (getBrowserNotificationStatus() === 'granted') {
       void registerNotificationServiceWorker();
     }
+    const unsubAudio = subscribeNotificationSoundState(setSoundPlaying);
+    const onFirstGesture = () => {
+      primeNotificationAudio();
+    };
+    window.addEventListener('pointerdown', onFirstGesture, { passive: true });
+    window.addEventListener('keydown', onFirstGesture, { passive: true });
+
     const interval = window.setInterval(() => setNotifTick((n) => n + 1), 15 * 60 * 1000);
     const onVisible = () => {
       if (document.visibilityState === 'visible') {
@@ -248,6 +269,9 @@ export default function App() {
     };
     document.addEventListener('visibilitychange', onVisible);
     return () => {
+      unsubAudio();
+      window.removeEventListener('pointerdown', onFirstGesture);
+      window.removeEventListener('keydown', onFirstGesture);
       window.clearInterval(interval);
       document.removeEventListener('visibilitychange', onVisible);
     };
@@ -838,58 +862,68 @@ export default function App() {
   );
 
   // Automatic delivery of unsent notifications (in-app toast + native browser/OS notification)
-  // Fires automatically every day whenever a member celebrates a birthday today or an enabled family alert triggers!
+  // Fires separately for birthdays (Cake icon) and visitation (Cross icon) so every OS notification
+  // carries its exact matching icon & transparent monochrome badge.
   useEffect(() => {
     if (allActiveNotifications.length === 0) return;
     const sent = loadSentBrowserNotifIds();
     const unsent = allActiveNotifications.filter((n) => !sent.has(n.id) && !readNotifIds.has(n.id));
     if (unsent.length === 0) return;
 
-    const todayBirthdays = unsent.filter(
-      (n) => n.kind === 'birthday' && n.badgeLabel.includes('اليوم')
-    );
-    const otherAlerts = unsent.filter(
-      (n) => !(n.kind === 'birthday' && n.badgeLabel.includes('اليوم'))
-    );
+    const unsentBirthdays = unsent.filter((n) => n.kind === 'birthday');
+    const unsentVisitations = unsent.filter((n) => n.kind === 'visitation');
+    const canDispatchBrowser = getBrowserNotificationStatus() === 'granted';
 
-    let summaryTitle = `تنبيهات أسر كنيسة مارجرجس (${unsent.length})`;
-    let summaryBody = '';
+    if (unsentBirthdays.length > 0) {
+      const todayBirthdays = unsentBirthdays.filter((n) => n.badgeLabel.includes('اليوم'));
+      let bdayTitle: string;
+      let bdayBody: string;
 
-    if (todayBirthdays.length > 0 && otherAlerts.length === 0) {
-      if (todayBirthdays.length === 1) {
-        summaryTitle = todayBirthdays[0].title;
-        summaryBody = todayBirthdays[0].body;
-      } else {
+      if (todayBirthdays.length === 1 && unsentBirthdays.length === 1) {
+        bdayTitle = todayBirthdays[0].title;
+        bdayBody = todayBirthdays[0].body;
+      } else if (todayBirthdays.length > 0) {
         const names = todayBirthdays
           .slice(0, 3)
           .map((b) => b.memberName)
           .join('، ');
         const more = todayBirthdays.length > 3 ? ` وآخرين (${todayBirthdays.length})` : '';
-        summaryTitle = `الليلة أعياد ميلاد في الكنيسة (${todayBirthdays.length}) 🎂`;
-        summaryBody = `الليلة عيد ميلاد ${names}${more} — افتح قائمة أعياد الميلاد لتهنئتهم الآن!`;
+        bdayTitle = `الليلة أعياد ميلاد في الكنيسة (${todayBirthdays.length}) 🎂`;
+        bdayBody = `الليلة عيد ميلاد ${names}${more} — افتح قائمة أعياد الميلاد لتهنئتهم الآن!`;
+      } else if (unsentBirthdays.length === 1) {
+        bdayTitle = unsentBirthdays[0].title;
+        bdayBody = unsentBirthdays[0].body;
+      } else {
+        bdayTitle = `أعياد ميلاد قريبة (${unsentBirthdays.length}) 🎂`;
+        bdayBody = `أبرزها: ${unsentBirthdays[0].title} — ${unsentBirthdays[0].body}`;
       }
-    } else if (todayBirthdays.length > 0) {
-      const firstBday = todayBirthdays[0];
-      summaryTitle = `${firstBday.title} وتنبيهات أخرى (${unsent.length})`;
-      summaryBody = `الليلة عيد ميلاد ${todayBirthdays.map((b) => b.memberName).slice(0, 2).join(' و')}، بالإضافة إلى ${otherAlerts.length} تنبيه متابعة وافتقاد.`;
-    } else {
-      const birthdays = unsent.filter((n) => n.kind === 'birthday');
-      const visitations = unsent.filter((n) => n.kind === 'visitation');
-      const summaryParts: string[] = [];
-      if (birthdays.length > 0) summaryParts.push(`${birthdays.length} عيد ميلاد`);
-      if (visitations.length > 0) summaryParts.push(`${visitations.length} حالة افتقاد`);
-      const firstItem = unsent[0];
-      summaryBody =
-        unsent.length === 1
-          ? `${firstItem.title} — ${firstItem.body}`
-          : `لديك ${summaryParts.join(' و')} في الأسر المفعّلة — أبرزها: ${firstItem.title}`;
+
+      pushToast('info', `${bdayTitle}: ${bdayBody}`, 'birthday');
+      if (canDispatchBrowser) {
+        void dispatchBrowserNotification(bdayTitle, bdayBody, `stgeorge-bday-${todayIso}`, 'birthday');
+      }
     }
 
-    pushToast('info', `${summaryTitle}: ${summaryBody}`);
+    if (unsentVisitations.length > 0) {
+      const firstVisit = unsentVisitations[0];
+      const visitTitle =
+        unsentVisitations.length === 1
+          ? firstVisit.title
+          : `تنبيهات افتقاد أسر كنيسة مارجرجس (${unsentVisitations.length})`;
+      const visitBody =
+        unsentVisitations.length === 1
+          ? firstVisit.body
+          : `لديك ${unsentVisitations.length} حالة افتقاد في الأسر المفعّلة — أبرزها: ${firstVisit.title}`;
 
-    if (getBrowserNotificationStatus() === 'granted') {
-      void dispatchBrowserNotification(summaryTitle, summaryBody, `stgeorge-digest-${todayIso}`);
+      pushToast('info', `${visitTitle}: ${visitBody}`, 'visitation');
+      if (canDispatchBrowser) {
+        void dispatchBrowserNotification(visitTitle, visitBody, `stgeorge-visit-${todayIso}`, 'visitation');
+      }
     }
+
+    void playNotificationSound({
+      variant: unsentBirthdays.length > 0 ? 'birthday' : 'default',
+    });
 
     for (const item of unsent) {
       sent.add(item.id);
@@ -934,12 +968,39 @@ export default function App() {
     [pushToast]
   );
 
+  const handleToggleNotificationSound = useCallback(
+    (enabled: boolean) => {
+      setNotificationSoundEnabled(enabled);
+      setSoundEnabled(enabled);
+      if (enabled) {
+        pushToast('success', 'تم تفعيل نغمة الإشعارات المميزة (5 ثوانٍ).');
+      } else {
+        pushToast('info', 'تم كتم نغمة الإشعارات.');
+      }
+    },
+    [pushToast]
+  );
+
+  const handlePreviewNotificationSound = useCallback(() => {
+    if (soundPlaying) {
+      stopNotificationSound();
+      return;
+    }
+    void playNotificationSound({ variant: 'default', force: true });
+  }, [soundPlaying]);
+
   const handleSendTestNotification = useCallback(
-    async (family?: FamilyConfig) => {
-      const targetName = family ? family.name : 'الأسر المفعّلة';
-      const title = `إشعار تجريبي — ${targetName}`;
-      const body = `الإشعارات تعمل بنجاح 100% في ${targetName}! ستصلك تنبيهات أعياد الميلاد وحالات الافتقاد فور تحققها.`;
-      pushToast('success', `${title}: ${body}`);
+    async (family?: FamilyConfig, kind: NotificationIconKind = 'visitation') => {
+      const targetName = family ? family.name : 'أسر كنيسة مارجرجس';
+      const isBirthday = kind === 'birthday';
+      const title = isBirthday
+        ? `إشعار تجريبي لعيد ميلاد — ${targetName}`
+        : `إشعار تجريبي للافتقاد — ${targetName}`;
+      const body = isBirthday
+        ? `إشعارات أعياد الميلاد والنغمة المميزة تعمل بنجاح 100% في ${targetName}!`
+        : `إشعارات الافتقاد والنغمة المميزة تعمل بنجاح 100% في ${targetName}!`;
+      pushToast('success', `${title}: ${body}`, kind);
+      void playNotificationSound({ variant: isBirthday ? 'birthday' : 'default', force: true });
 
       let perm = getBrowserNotificationStatus();
       if (perm === 'default') {
@@ -947,7 +1008,7 @@ export default function App() {
         setBrowserPermission(perm);
       }
       if (perm === 'granted') {
-        await dispatchBrowserNotification(title, body, `stgeorge-test-${Date.now()}`);
+        await dispatchBrowserNotification(title, body, `stgeorge-test-${kind}-${Date.now()}`, kind);
       }
     },
     [pushToast]
@@ -1009,9 +1070,13 @@ export default function App() {
             handleUpdateFamilyNotificationSetting(selectedFamily.id, selectedFamily.name, patch)
           }
           onRequestBrowserPermission={handleRequestBrowserPermission}
-          onSendTestNotification={() => handleSendTestNotification(selectedFamily)}
+          onSendTestNotification={(kind) => handleSendTestNotification(selectedFamily, kind)}
           onMarkNotifRead={handleMarkNotifRead}
           onMarkAllNotifRead={handleMarkAllNotifRead}
+          soundEnabled={soundEnabled}
+          soundPlaying={soundPlaying}
+          onToggleSound={handleToggleNotificationSound}
+          onPreviewSound={handlePreviewNotificationSound}
           onNotifySuccess={(msg) => pushToast('success', msg)}
           onNotifyError={(msg) => pushToast('error', msg)}
           churchTodayBirthdaysCount={todayChurchBirthdayAlerts.length}
@@ -1063,8 +1128,12 @@ export default function App() {
         alerts={allActiveNotifications}
         readIds={readNotifIds}
         browserPermission={browserPermission}
+        soundEnabled={soundEnabled}
+        soundPlaying={soundPlaying}
+        onToggleSound={handleToggleNotificationSound}
+        onPreviewSound={handlePreviewNotificationSound}
         onRequestBrowserPermission={handleRequestBrowserPermission}
-        onSendTestNotification={() => handleSendTestNotification()}
+        onSendTestNotification={(kind) => handleSendTestNotification(undefined, kind)}
         onMarkRead={handleMarkNotifRead}
         onMarkAllRead={handleMarkAllNotifRead}
         onOpenFamily={(id) => {

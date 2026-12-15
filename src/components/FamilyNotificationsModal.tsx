@@ -3,13 +3,14 @@ import {
   Bell,
   BellOff,
   BellRing,
-  Cake,
   Check,
   CheckCheck,
-  HeartHandshake,
   Phone,
   Send,
   ShieldCheck,
+  Square,
+  Volume2,
+  VolumeX,
   X,
 } from 'lucide-react';
 import type {
@@ -33,9 +34,13 @@ interface Props {
   alerts: AppNotificationItem[];
   readIds: Set<string>;
   browserPermission: BrowserNotifPermissionState;
+  soundEnabled: boolean;
+  soundPlaying: boolean;
+  onToggleSound: (enabled: boolean) => void;
+  onPreviewSound: () => void;
   onUpdateSetting: (patch: Partial<FamilyNotificationSetting>) => void;
   onRequestBrowserPermission: () => void;
-  onSendTestNotification: () => void;
+  onSendTestNotification: (kind?: 'visitation' | 'birthday') => void;
   onMarkRead: (id: string) => void;
   onMarkAllRead: (ids: string[]) => void;
   onClose: () => void;
@@ -48,6 +53,10 @@ export const FamilyNotificationsModal: React.FC<Props> = ({
   alerts,
   readIds,
   browserPermission,
+  soundEnabled,
+  soundPlaying,
+  onToggleSound,
+  onPreviewSound,
   onUpdateSetting,
   onRequestBrowserPermission,
   onSendTestNotification,
@@ -155,7 +164,11 @@ export const FamilyNotificationsModal: React.FC<Props> = ({
                     onChange={(e) => onUpdateSetting({ visitationEnabled: e.target.checked })}
                     className="w-4 h-4 accent-amber-700"
                   />
-                  <HeartHandshake className="w-4 h-4 text-amber-700" />
+                  <img
+                    src="./icons/notif-cross.png"
+                    alt="صليب الافتقاد"
+                    className="w-5 h-5 rounded-full object-contain shrink-0"
+                  />
                   <span className="text-sm font-extrabold text-stone-900">
                     تنبيهات الافتقاد والغياب
                   </span>
@@ -214,7 +227,11 @@ export const FamilyNotificationsModal: React.FC<Props> = ({
                     onChange={(e) => onUpdateSetting({ birthdaysEnabled: e.target.checked })}
                     className="w-4 h-4 accent-pink-700"
                   />
-                  <Cake className="w-4 h-4 text-pink-700" />
+                  <img
+                    src="./icons/notif-cake.png"
+                    alt="تورطة عيد الميلاد"
+                    className="w-5 h-5 rounded-full object-contain shrink-0"
+                  />
                   <span className="text-sm font-extrabold text-stone-900">
                     تنبيهات أعياد الميلاد
                   </span>
@@ -283,7 +300,49 @@ export const FamilyNotificationsModal: React.FC<Props> = ({
 
                 <button
                   type="button"
-                  onClick={onSendTestNotification}
+                  onClick={() => onToggleSound(!soundEnabled)}
+                  aria-pressed={soundEnabled}
+                  className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border text-xs font-extrabold transition-colors ${
+                    soundEnabled
+                      ? 'border-amber-300 bg-amber-50 hover:bg-amber-100 text-amber-950'
+                      : 'border-stone-300 bg-white hover:bg-stone-100 text-stone-500'
+                  }`}
+                >
+                  {soundEnabled ? (
+                    <Volume2 className="w-3.5 h-3.5 text-amber-700" />
+                  ) : (
+                    <VolumeX className="w-3.5 h-3.5 text-stone-400" />
+                  )}
+                  <span>{soundEnabled ? 'النغمة المميزة: مفعّلة' : 'النغمة: مكتومة'}</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={onPreviewSound}
+                  className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border text-xs font-extrabold transition-colors ${
+                    soundPlaying
+                      ? 'border-rose-300 bg-rose-600 hover:bg-rose-700 text-white'
+                      : 'border-stone-300 bg-white hover:bg-stone-100 text-stone-800'
+                  }`}
+                >
+                  {soundPlaying ? (
+                    <>
+                      <Square className="w-3.5 h-3.5 fill-current" />
+                      <span>إيقاف النغمة</span>
+                    </>
+                  ) : (
+                    <>
+                      <Volume2 className="w-3.5 h-3.5 text-amber-700" />
+                      <span>سماع النغمة (5 ثوانٍ)</span>
+                    </>
+                  )}
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() =>
+                    onSendTestNotification(filterKind === 'birthday' ? 'birthday' : 'visitation')
+                  }
                   className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-stone-300 bg-white hover:bg-stone-100 text-stone-800 text-xs font-extrabold transition-colors"
                 >
                   <Send className="w-3.5 h-3.5 text-amber-700" />
@@ -356,19 +415,15 @@ export const FamilyNotificationsModal: React.FC<Props> = ({
                         }`}
                       >
                         <div className="flex items-start gap-2.5 min-w-0">
-                          <div
-                            className={`w-8 h-8 rounded-xl flex items-center justify-center shrink-0 mt-0.5 ${
+                          <img
+                            src={
                               item.kind === 'birthday'
-                                ? 'bg-pink-100 text-pink-700'
-                                : 'bg-amber-100 text-amber-800'
-                            }`}
-                          >
-                            {item.kind === 'birthday' ? (
-                              <Cake className="w-4 h-4" />
-                            ) : (
-                              <HeartHandshake className="w-4 h-4" />
-                            )}
-                          </div>
+                                ? './icons/notif-cake.png'
+                                : './icons/notif-cross.png'
+                            }
+                            alt={item.kind === 'birthday' ? 'تورطة عيد الميلاد' : 'صليب الافتقاد'}
+                            className="w-9 h-9 rounded-full shrink-0 mt-0.5 object-contain"
+                          />
                           <div className="min-w-0">
                             <div className="flex flex-wrap items-center gap-2">
                               <span className="text-xs font-extrabold text-stone-900">

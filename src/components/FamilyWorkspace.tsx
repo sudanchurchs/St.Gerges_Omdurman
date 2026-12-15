@@ -75,9 +75,13 @@ interface Props {
   browserPermission: BrowserNotifPermissionState;
   onUpdateNotificationSetting: (patch: Partial<FamilyNotificationSetting>) => void;
   onRequestBrowserPermission: () => void;
-  onSendTestNotification: () => void;
+  onSendTestNotification: (kind?: 'visitation' | 'birthday') => void;
   onMarkNotifRead: (id: string) => void;
   onMarkAllNotifRead: (ids: string[]) => void;
+  soundEnabled: boolean;
+  soundPlaying: boolean;
+  onToggleSound: (enabled: boolean) => void;
+  onPreviewSound: () => void;
   onNotifySuccess: (msg: string) => void;
   onNotifyError: (msg: string) => void;
   churchTodayBirthdaysCount: number;
@@ -120,6 +124,10 @@ export const FamilyWorkspace: React.FC<Props> = ({
   onSendTestNotification,
   onMarkNotifRead,
   onMarkAllNotifRead,
+  soundEnabled,
+  soundPlaying,
+  onToggleSound,
+  onPreviewSound,
   onNotifySuccess,
   onNotifyError,
   churchTodayBirthdaysCount,
@@ -594,6 +602,10 @@ export const FamilyWorkspace: React.FC<Props> = ({
         alerts={familyAlerts}
         readIds={readNotifIds}
         browserPermission={browserPermission}
+        soundEnabled={soundEnabled}
+        soundPlaying={soundPlaying}
+        onToggleSound={onToggleSound}
+        onPreviewSound={onPreviewSound}
         onUpdateSetting={onUpdateNotificationSetting}
         onRequestBrowserPermission={onRequestBrowserPermission}
         onSendTestNotification={onSendTestNotification}
