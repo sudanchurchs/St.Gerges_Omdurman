@@ -45,6 +45,14 @@ import {
   buildNotificationChimeSequence,
   getChimeSequenceDurationSec,
 } from './notificationSound';
+import {
+  buildFamilyPreviewMetadata,
+  buildFamilySubLink,
+  parseFamilyRouteFromLocation,
+  resolveSiteRootUrl,
+  STATIC_FAMILY_ROUTES,
+} from './familyLinks';
+import { mergeDatabases } from './databaseSync';
 import type { AttendanceLog, Member, Tombstone } from '../types';
 
 test('normalizeArabic handles hamza, ta marbuta, alef maksura, and diacritics', () => {
@@ -627,4 +635,176 @@ test('notification icons resolve to Cross PNGs for visitation and Cake PNGs for 
   const fallback = resolveNotificationIconUrls('visitation', '');
   assert.equal(fallback.icon, './icons/notif-cross.png');
   assert.equal(fallback.badge, './icons/badge-cross.png');
+});
+
+test('per-family sub-links generate clean static & custom URLs, parse routes accurately, and include church-affiliated Page Preview metadata', () => {
+  assert.equal(STATIC_FAMILY_ROUTES.length, 10);
+
+  // Root URL resolution strips /f/<id>/ cleanly even on GitHub Pages subpaths
+  assert.equal(resolveSiteRootUrl('https://church.example.com/'), 'https://church.example.com/');
+  assert.equal(
+    resolveSiteRootUrl('https://church.example.com/f/angels/'),
+    'https://church.example.com/'
+  );
+  assert.equal(
+    resolveSiteRootUrl('https://user.github.io/stgeorge-omdurman/f/grade12/index.html?x=1'),
+    'https://user.github.io/stgeorge-omdurman/'
+  );
+
+  // Built-in families get clean path links /f/<id>/
+  const angelsLink = buildFamilySubLink('angels', 'https://user.github.io/stgeorge-omdurman/f/grade12/');
+  assert.equal(angelsLink, 'https://user.github.io/stgeorge-omdurman/f/angels/');
+
+  // Runtime custom families get ?family=<id>
+  const customLink = buildFamilySubLink('custom_grads', 'https://church.example.com/');
+  assert.equal(customLink, 'https://church.example.com/?family=custom_grads');
+
+  // Custom non-default script URL propagates safely via ?sync=
+  const defaultScript = 'https://script.google.com/macros/s/DEFAULT/exec';
+  const customScript = 'https://script.google.com/macros/s/CUSTOM123/exec';
+  const withCustomSync = buildFamilySubLink(
+    'prep',
+    'https://church.example.com/',
+    customScript,
+    defaultScript
+  );
+  assert.equal(
+    withCustomSync,
+    `https://church.example.com/f/prep/?sync=${encodeURIComponent(customScript)}`
+  );
+
+  // Route parsing detects /f/<id>/, ?family=<id>, and meta fallback
+  const parsedPath = parseFamilyRouteFromLocation(withCustomSync);
+  assert.equal(parsedPath.familyId, 'prep');
+  assert.equal(parsedPath.isSubLink, true);
+  assert.equal(parsedPath.syncUrl, customScript);
+
+  const parsedQuery = parseFamilyRouteFromLocation(customLink);
+  assert.equal(parsedQuery.familyId, 'custom_grads');
+  assert.equal(parsedQuery.isSubLink, true);
+
+  const parsedMeta = parseFamilyRouteFromLocation('https://church.example.com/', 'highschool');
+  assert.equal(parsedMeta.familyId, 'highschool');
+  assert.equal(parsedMeta.isSubLink, true);
+
+  const parsedHome = parseFamilyRouteFromLocation('https://church.example.com/');
+  assert.equal(parsedHome.familyId, null);
+  assert.equal(parsedHome.isSubLink, false);
+
+  // Every static family route produces Arabic Page Preview metadata naming BOTH the family & St. George Omdurman Church
+  for (const route of STATIC_FAMILY_ROUTES) {
+    const meta = buildFamilyPreviewMetadata(route);
+    assert.equal(meta.title.includes(route.name), true);
+    assert.equal(meta.title.includes('مارجرجس'), true);
+    assert.equal(meta.ogTitle.includes(route.name), true);
+    assert.equal(meta.ogTitle.includes('كنيسة مارجرجس بأم درمان'), true);
+    assert.equal(meta.description.includes(route.name), true);
+    assert.equal(meta.description.includes('كنيسة الشهيد العظيم مارجرجس بأم درمان'), true);
+  }
+});
+
+test('mergeDatabases seamlessly combines concurrent Sub-Link & Main Link edits with zero data loss or tombstone resurrection', () => {
+  const base = createInitialDatabase();
+  const angelsMember = base.members.find((m) => m.familyId === 'angels')!;
+  const grade3Member = base.members.find((m) => m.familyId === 'grade3')!;
+
+  // Sub-link user marks angelsMember present + visited + visitationNote
+  const subLinkDb = {
+    ...base,
+    updatedAt: '2026-12-17T10:05:00.000Z',
+    members: base.members.map((m) =>
+      m.id === angelsMember.id
+        ? {
+            ...m,
+            visitedAt: '2026-12-17',
+            visitationNote: 'اتصلنا بالأسرة وهو بخير',
+            updatedAt: '2026-12-17T10:05:00.000Z',
+          }
+        : m
+    ),
+    logs: [
+      ...base.logs,
+      {
+        id: 'log_sub_att_1',
+        familyId: 'angels',
+        memberId: angelsMember.id,
+        date: '2026-12-17',
+        type: 'attendance' as const,
+        timestamp: '2026-12-17T10:05:00.000Z',
+      },
+      {
+        id: 'vis_sub_1',
+        familyId: 'angels',
+        memberId: angelsMember.id,
+        date: '2026-12-17',
+        type: 'visitation' as const,
+        timestamp: '2026-12-17T10:05:00.000Z',
+        note: 'اتصلنا بالأسرة وهو بخير',
+      },
+    ],
+  };
+
+  // Meanwhile Main Link user marks grade3Member present, customizes grade3 title, and deletes an old log
+  const mainLinkDb = {
+    ...base,
+    updatedAt: '2026-12-17T10:04:00.000Z',
+    families: base.families.map((f) =>
+      f.id === 'grade3' ? { ...f, name: 'أسرة ثالثة ابتدائي المحدثة' } : f
+    ),
+    logs: [
+      ...base.logs,
+      {
+        id: 'log_main_att_1',
+        familyId: 'grade3',
+        memberId: grade3Member.id,
+        date: '2026-12-17',
+        type: 'attendance' as const,
+        timestamp: '2026-12-17T10:04:00.000Z',
+      },
+    ],
+    tombstones: [
+      {
+        id: 'log_sub_deleted_check',
+        kind: 'log' as const,
+        familyId: 'grade3',
+        deletedAt: '2026-12-17T10:04:00.000Z',
+      },
+    ],
+  };
+
+  // Even if remote has a tombstone-deleted log, merging suppresses it permanently while keeping BOTH concurrent edits
+  const subWithStaleLog = {
+    ...subLinkDb,
+    logs: [
+      ...subLinkDb.logs,
+      {
+        id: 'log_sub_deleted_check',
+        familyId: 'grade3',
+        memberId: grade3Member.id,
+        date: '2026-12-10',
+        type: 'attendance' as const,
+        timestamp: '2026-12-10T10:00:00.000Z',
+      },
+    ],
+  };
+
+  const { mergedDb } = mergeDatabases(mainLinkDb, subWithStaleLog, {
+    dirtyFamilyIds: new Set(['grade3']),
+  });
+
+  // Both concurrent attendance & visitation logs exist in merged result
+  assert.equal(mergedDb.logs.some((l) => l.id === 'log_sub_att_1'), true);
+  assert.equal(mergedDb.logs.some((l) => l.id === 'vis_sub_1'), true);
+  assert.equal(mergedDb.logs.some((l) => l.id === 'log_main_att_1'), true);
+  // Tombstone-deleted log stays dead
+  assert.equal(mergedDb.logs.some((l) => l.id === 'log_sub_deleted_check'), false);
+  // Sub-link member visitation update is preserved on Main Link
+  const mergedAngelsMember = mergedDb.members.find((m) => m.id === angelsMember.id)!;
+  assert.equal(mergedAngelsMember.visitedAt, '2026-12-17');
+  assert.equal(mergedAngelsMember.visitationNote, 'اتصلنا بالأسرة وهو بخير');
+  // Dirty Main Link family rename is preserved over remote stale name
+  assert.equal(
+    mergedDb.families.find((f) => f.id === 'grade3')?.name,
+    'أسرة ثالثة ابتدائي المحدثة'
+  );
 });

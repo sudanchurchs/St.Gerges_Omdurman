@@ -8,6 +8,7 @@ import {
   Database,
   FileText,
   HeartHandshake,
+  Link2,
   Loader2,
   RefreshCw,
   Search,
@@ -86,6 +87,8 @@ interface Props {
   onNotifyError: (msg: string) => void;
   churchTodayBirthdaysCount: number;
   onOpenChurchBirthdays: () => void;
+  isSubLinkMode: boolean;
+  onOpenShareLink: () => void;
 }
 
 export const FamilyWorkspace: React.FC<Props> = ({
@@ -132,6 +135,8 @@ export const FamilyWorkspace: React.FC<Props> = ({
   onNotifyError,
   churchTodayBirthdaysCount,
   onOpenChurchBirthdays,
+  isSubLinkMode,
+  onOpenShareLink,
 }) => {
   const [activeTab, setActiveTab] = useState<WorkspaceTab>('roster');
   const [byDateSelection, setByDateSelection] = useState<string>(activeDate);
@@ -238,16 +243,18 @@ export const FamilyWorkspace: React.FC<Props> = ({
       <header className={`${palette.headerBg} text-white shadow-sm no-print`}>
         <div className="max-w-7xl mx-auto px-4 sm:px-6 py-4 space-y-4">
           <div className="flex flex-wrap items-center justify-between gap-4">
-            {/* Back + Patron Cutout + Family Title */}
+            {/* Back (hidden in dedicated family Sub-Link) + Patron Cutout + Family Title */}
             <div className="flex items-center gap-3 sm:gap-4 min-w-0">
-              <button
-                type="button"
-                onClick={onBackHome}
-                className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-white/15 hover:bg-white/25 text-white text-xs sm:text-sm font-bold transition-colors whitespace-nowrap shrink-0"
-              >
-                <ArrowRight className="w-4 h-4" />
-                <span>القائمة الرئيسية</span>
-              </button>
+              {!isSubLinkMode && (
+                <button
+                  type="button"
+                  onClick={onBackHome}
+                  className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-white/15 hover:bg-white/25 text-white text-xs sm:text-sm font-bold transition-colors whitespace-nowrap shrink-0"
+                >
+                  <ArrowRight className="w-4 h-4" />
+                  <span>القائمة الرئيسية</span>
+                </button>
+              )}
 
               {family.patronImage && (
                 <div className="w-12 sm:w-14 h-14 sm:h-16 shrink-0 flex items-end justify-center">
@@ -369,6 +376,15 @@ export const FamilyWorkspace: React.FC<Props> = ({
                     {unreadAlertsCount}
                   </span>
                 )}
+              </button>
+
+              <button
+                type="button"
+                onClick={onOpenShareLink}
+                className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-white/15 hover:bg-white/25 text-white text-xs font-extrabold transition-colors whitespace-nowrap"
+              >
+                <Link2 className="w-3.5 h-3.5" />
+                <span>رابط الأسرة</span>
               </button>
 
               <button
@@ -543,7 +559,7 @@ export const FamilyWorkspace: React.FC<Props> = ({
             members={familyMembers}
             todayIso={todayIso}
             churchTodayBirthdaysCount={churchTodayBirthdaysCount}
-            onOpenChurchBirthdays={onOpenChurchBirthdays}
+            onOpenChurchBirthdays={isSubLinkMode ? undefined : onOpenChurchBirthdays}
           />
         )}
 

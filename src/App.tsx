@@ -18,7 +18,13 @@ import {
   LEGACY_PATRON_IMAGE_MAP,
 } from './data/initialFamilies';
 import { getTodayIsoDate } from './utils/arabic';
-import { mergeWithTombstones } from './utils/attendanceLogic';
+import { mergeDatabases, upgradeLegacyFamilyImages } from './utils/databaseSync';
+import {
+  buildFamilyPreviewMetadata,
+  buildFamilySubLink,
+  CHURCH_FULL_NAME,
+  parseFamilyRouteFromLocation,
+} from './utils/familyLinks';
 import {
   exportDatabaseJson,
   exportFamilyRosterExcel,
@@ -61,6 +67,7 @@ import { AddMemberModal } from './components/AddMemberModal';
 import { ChurchBirthdaysModal } from './components/ChurchBirthdaysModal';
 import { ConfirmModal } from './components/ConfirmModal';
 import { FamilyCustomizeModal } from './components/FamilyCustomizeModal';
+import { FamilyShareLinkModal } from './components/FamilyShareLinkModal';
 import { FamilyWorkspace } from './components/FamilyWorkspace';
 import { GoogleSheetsModal } from './components/GoogleSheetsModal';
 import { HomeDashboard } from './components/HomeDashboard';
@@ -71,8 +78,14 @@ const DB_STORAGE_KEY = 'mar_girgis_omdurman_db_v1';
 const SYNC_STORAGE_KEY = 'mar_girgis_omdurman_sync_v1';
 const SYNC_DISCONNECTED_KEY = 'mar_girgis_omdurman_sync_disconnected_v1';
 const FONT_STORAGE_KEY = 'mar_girgis_omdurman_font_v1';
+const PENDING_CLOUD_PUSH_KEY = 'stgeorge_omdurman_pending_push_v1';
+const DB_BROADCAST_CHANNEL = 'stgeorge_omdurman_db_sync_v1';
+const DEFAULT_DESCRIPTION =
+  'نظام متكامل لإدارة الحضور والمتابعة الروحية والافتقاد وأعياد الميلاد لأسر كنيسة الشهيد العظيم مارجرجس بأم درمان، السودان.';
 const DEFAULT_GOOGLE_SCRIPT_URL =
   'https://script.google.com/macros/s/AKfycbwIhmaKKK0q7ooWaLOb9NdtNKCavKtitjKWlajcwOfrqP9vwaNzFreBMrCwzVSKVcU84w/exec';
+
+const TAB_INSTANCE_ID = `tab_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
 
 const FONT_SCALE_VALUES: Record<FontSizeScale, string> = {
   sm: '0.92',
@@ -80,24 +93,41 @@ const FONT_SCALE_VALUES: Record<FontSizeScale, string> = {
   lg: '1.12',
 };
 
-function upgradeLegacyFamilyImages(families: FamilyConfig[]): {
-  families: FamilyConfig[];
-  upgraded: boolean;
-} {
-  let upgraded = false;
-  const next = families.map((f) => {
-    const replacement = LEGACY_PATRON_IMAGE_MAP[f.patronImage];
-    if (replacement) {
-      upgraded = true;
-      return { ...f, patronImage: replacement };
+function loadPendingDirtyState(): { dirtyFamilyIds: string[]; pendingPush: boolean } {
+  try {
+    const raw = localStorage.getItem(PENDING_CLOUD_PUSH_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      const ids = Array.isArray(parsed?.dirtyFamilyIds)
+        ? parsed.dirtyFamilyIds.filter((id: unknown): id is string => typeof id === 'string')
+        : [];
+      return {
+        dirtyFamilyIds: ids,
+        pendingPush: Boolean(parsed?.pendingPush) || ids.length > 0,
+      };
     }
-    if (!f.patronImage && DEFAULT_FAMILY_IMAGE_BY_ID[f.id]) {
-      upgraded = true;
-      return { ...f, patronImage: DEFAULT_FAMILY_IMAGE_BY_ID[f.id] };
+  } catch {
+    // ignore storage errors
+  }
+  return { dirtyFamilyIds: [], pendingPush: false };
+}
+
+function savePendingDirtyState(dirtyFamilyIds: ReadonlySet<string>, pendingPush: boolean): void {
+  try {
+    if (!pendingPush && dirtyFamilyIds.size === 0) {
+      localStorage.removeItem(PENDING_CLOUD_PUSH_KEY);
+      return;
     }
-    return f;
-  });
-  return { families: next, upgraded };
+    localStorage.setItem(
+      PENDING_CLOUD_PUSH_KEY,
+      JSON.stringify({
+        dirtyFamilyIds: Array.from(dirtyFamilyIds),
+        pendingPush,
+      })
+    );
+  } catch {
+    // ignore storage quota
+  }
 }
 
 function loadInitialDb(): ChurchDatabase {
@@ -116,9 +146,14 @@ function loadInitialDb(): ChurchDatabase {
   return createInitialDatabase();
 }
 
-function loadSyncConfig(): SyncConfig {
+function loadSyncConfig(routeSyncUrl?: string | null): SyncConfig {
+  if (routeSyncUrl) {
+    return { scriptUrl: routeSyncUrl, lastSyncedAt: null };
+  }
   try {
-    const manuallyDisconnected = localStorage.getItem(SYNC_DISCONNECTED_KEY) === '1';
+    if (localStorage.getItem(SYNC_DISCONNECTED_KEY) === '1') {
+      return { scriptUrl: '', lastSyncedAt: null };
+    }
     const raw = localStorage.getItem(SYNC_STORAGE_KEY);
     if (raw) {
       const parsed = JSON.parse(raw);
@@ -128,9 +163,6 @@ function loadSyncConfig(): SyncConfig {
           scriptUrl: savedUrl,
           lastSyncedAt: typeof parsed?.lastSyncedAt === 'string' ? parsed.lastSyncedAt : null,
         };
-      }
-      if (manuallyDisconnected) {
-        return { scriptUrl: '', lastSyncedAt: null };
       }
     }
   } catch {
@@ -145,15 +177,32 @@ function loadFontSize(): FontSizeScale {
   return 'md';
 }
 
+function setMetaTagContent(selector: string, content: string): void {
+  const el = document.querySelector(selector);
+  if (el) {
+    el.setAttribute('content', content);
+  }
+}
+
 export default function App() {
+  const initialRoute = useMemo(() => {
+    const metaFamilyId =
+      document.querySelector('meta[name="app-family-id"]')?.getAttribute('content') ?? null;
+    return parseFamilyRouteFromLocation(window.location.href, metaFamilyId);
+  }, []);
+
+  const isSubLinkMode = initialRoute.isSubLink;
+  const subLinkFamilyId = initialRoute.familyId;
+
   const [db, setDb] = useState<ChurchDatabase>(loadInitialDb);
-  const [syncConfig, setSyncConfig] = useState<SyncConfig>(loadSyncConfig);
+  const [syncConfig, setSyncConfig] = useState<SyncConfig>(() => loadSyncConfig(initialRoute.syncUrl));
   const [fontSize, setFontSize] = useState<FontSizeScale>(loadFontSize);
   const [syncStatus, setSyncStatus] = useState<SyncStatus>('saved');
 
-  const [selectedFamilyId, setSelectedFamilyId] = useState<string | null>(null);
+  const [selectedFamilyId, setSelectedFamilyId] = useState<string | null>(initialRoute.familyId);
   const [activeDate, setActiveDate] = useState<string>(() => getTodayIsoDate());
   const [highlightedMemberId, setHighlightedMemberId] = useState<string | null>(null);
+  const [shareLinkFamily, setShareLinkFamily] = useState<FamilyConfig | null>(null);
 
   // Modals
   const [settingsOpen, setSettingsOpen] = useState(false);
@@ -192,6 +241,13 @@ export default function App() {
   dbRef.current = db;
   const syncUrlRef = useRef(syncConfig.scriptUrl);
   syncUrlRef.current = syncConfig.scriptUrl;
+
+  const initialPending = useMemo(loadPendingDirtyState, []);
+  const pendingPushRef = useRef<boolean>(initialPending.pendingPush);
+  const dirtyFamilyIdsRef = useRef<Set<string>>(new Set(initialPending.dirtyFamilyIds));
+  const dirtyRevisionRef = useRef<number>(initialPending.pendingPush ? 1 : 0);
+  const pushDebounceRef = useRef<number | null>(null);
+  const broadcastChannelRef = useRef<BroadcastChannel | null>(null);
 
   // Automatically refreshes across midnight when notifTick fires
   const todayIso = useMemo(() => getTodayIsoDate(), [notifTick]);
@@ -277,8 +333,162 @@ export default function App() {
     };
   }, []);
 
+  const persistDbLocally = useCallback((snapshot: ChurchDatabase) => {
+    try {
+      localStorage.setItem(DB_STORAGE_KEY, JSON.stringify(snapshot));
+    } catch {
+      // ignore storage quota errors cleanly
+    }
+  }, []);
+
+  const broadcastDbSnapshot = useCallback((snapshot: ChurchDatabase) => {
+    try {
+      broadcastChannelRef.current?.postMessage({
+        sourceTabId: TAB_INSTANCE_ID,
+        db: snapshot,
+      });
+    } catch {
+      // BroadcastChannel may be unavailable in restricted contexts; storage event covers fallback
+    }
+  }, []);
+
+  // Same-device instant bidirectional sync across tabs (Main Link <-> Sub-Links)
+  useEffect(() => {
+    const applyIncomingTabDb = (rawIncoming: unknown) => {
+      const sanitized = sanitizeDatabasePayload(rawIncoming);
+      if (!sanitized || sanitized.families.length === 0) return;
+
+      const dirtyIds = new Set<string>(dirtyFamilyIdsRef.current);
+      const { mergedDb } = mergeDatabases(dbRef.current, sanitized, { dirtyFamilyIds: dirtyIds });
+
+      dbRef.current = mergedDb;
+      setDb(mergedDb);
+    };
+
+    let bc: BroadcastChannel | null = null;
+    if (typeof BroadcastChannel !== 'undefined') {
+      try {
+        bc = new BroadcastChannel(DB_BROADCAST_CHANNEL);
+        broadcastChannelRef.current = bc;
+        bc.onmessage = (ev: MessageEvent) => {
+          const data = ev.data as { sourceTabId?: string; db?: unknown } | null;
+          if (!data || data.sourceTabId === TAB_INSTANCE_ID || !data.db) return;
+          applyIncomingTabDb(data.db);
+        };
+      } catch {
+        bc = null;
+      }
+    }
+
+    const onStorage = (e: StorageEvent) => {
+      if (e.key !== DB_STORAGE_KEY || !e.newValue) return;
+      try {
+        applyIncomingTabDb(JSON.parse(e.newValue));
+      } catch {
+        // ignore invalid JSON in storage event
+      }
+    };
+
+    window.addEventListener('storage', onStorage);
+    return () => {
+      window.removeEventListener('storage', onStorage);
+      if (bc) {
+        bc.close();
+        broadcastChannelRef.current = null;
+      }
+    };
+  }, []);
+
   /**
-   * Optimistic mutation helper with serialized per-family write queue and automatic rollback on cloud failure.
+   * Serialized Coalesced Pull-Merge-Push Engine:
+   * Never drops concurrent edits between a Sub-Link (/f/<id>/) and the Main Link (/).
+   * Pulls latest remote snapshot first, merges safely via mergeDatabases + tombstones,
+   * and pushes the combined truth back cleanly.
+   */
+  const flushPendingCloudSync = useCallback(
+    async (silent = true) => {
+      const url = syncUrlRef.current;
+      if (!url) {
+        pendingPushRef.current = false;
+        dirtyFamilyIdsRef.current.clear();
+        savePendingDirtyState(dirtyFamilyIdsRef.current, false);
+        setSyncStatus('saved');
+        return;
+      }
+
+      setSyncStatus('saving');
+      try {
+        await familyWriteQueue.enqueue('cloud_sync', async () => {
+          const activeUrl = syncUrlRef.current;
+          if (!activeUrl) return;
+
+          const startRevision = dirtyRevisionRef.current;
+          const localSnapshot = dbRef.current;
+          const dirtySet = new Set<string>(dirtyFamilyIdsRef.current);
+
+          let dbToPush = localSnapshot;
+          try {
+            const remote = await pullCloudDatabase(activeUrl);
+            const isRemoteEmpty =
+              remote.families.length === 0 &&
+              remote.members.length === 0 &&
+              remote.logs.length === 0 &&
+              remote.tombstones.length === 0;
+
+            if (!isRemoteEmpty) {
+              const { mergedDb } = mergeDatabases(dbRef.current, remote, {
+                dirtyFamilyIds: dirtySet,
+              });
+              dbToPush = mergedDb;
+              dbRef.current = mergedDb;
+              setDb(mergedDb);
+              persistDbLocally(mergedDb);
+              broadcastDbSnapshot(mergedDb);
+            }
+          } catch {
+            // If pre-push pull fails transiently, keep queued dirty state so next push/pull retries
+            // while still attempting push or preserving local changes safely.
+          }
+
+          await pushCloudDatabase(activeUrl, 'cloud_sync_push', dbToPush);
+
+          if (dirtyRevisionRef.current === startRevision) {
+            pendingPushRef.current = false;
+            dirtyFamilyIdsRef.current.clear();
+            savePendingDirtyState(dirtyFamilyIdsRef.current, false);
+          } else {
+            // Newer local mutations occurred while this request was in flight; keep dirty flags for immediate next flush
+            pendingPushRef.current = true;
+            savePendingDirtyState(dirtyFamilyIdsRef.current, true);
+          }
+        });
+
+        setSyncStatus('saved');
+        setSyncConfig((c) => ({ ...c, lastSyncedAt: new Date().toISOString() }));
+
+        if (pendingPushRef.current) {
+          void flushPendingCloudSync(true);
+        }
+      } catch (err) {
+        pendingPushRef.current = true;
+        savePendingDirtyState(dirtyFamilyIdsRef.current, true);
+        setSyncStatus('error');
+        if (!silent) {
+          pushToast(
+            'warning',
+            err instanceof Error
+              ? `تم الحفظ محلياً وسيُرفع تلقائياً عند استقرار الاتصال: ${err.message}`
+              : 'تم الحفظ محلياً في الجهاز، وستُرفع التعديلات إلى Google Sheets تلقائياً عند عودة الاتصال.'
+          );
+        }
+      }
+    },
+    [broadcastDbSnapshot, persistDbLocally, pushToast]
+  );
+
+  /**
+   * Optimistic mutation helper that writes synchronously to localStorage + BroadcastChannel,
+   * then schedules a coalesced Pull-Merge-Push cloud sync with zero rollbacks or overwrites.
    */
   const commitDatabaseChange = useCallback(
     (queueKey: string, mutator: (prev: ChurchDatabase) => ChurchDatabase, silent = false) => {
@@ -287,41 +497,45 @@ export default function App() {
         ...mutator(previousSnapshot),
         updatedAt: new Date().toISOString(),
       };
-      setDb(nextSnapshot);
-      dbRef.current = nextSnapshot;
 
-      const scriptUrl = syncUrlRef.current;
-      if (!scriptUrl) {
+      dbRef.current = nextSnapshot;
+      setDb(nextSnapshot);
+      persistDbLocally(nextSnapshot);
+      broadcastDbSnapshot(nextSnapshot);
+
+      dirtyRevisionRef.current += 1;
+      if (queueKey === 'global') {
+        for (const fam of nextSnapshot.families) {
+          dirtyFamilyIdsRef.current.add(fam.id);
+        }
+      } else {
+        dirtyFamilyIdsRef.current.add(queueKey);
+      }
+      pendingPushRef.current = Boolean(syncUrlRef.current);
+      if (syncUrlRef.current) {
+        savePendingDirtyState(dirtyFamilyIdsRef.current, true);
+      }
+
+      if (!syncUrlRef.current) {
         setSyncStatus('saved');
         return;
       }
 
       setSyncStatus('saving');
-      pushCloudDatabase(scriptUrl, queueKey, nextSnapshot)
-        .then(() => {
-          setSyncStatus('saved');
-          setSyncConfig((c) => ({ ...c, lastSyncedAt: new Date().toISOString() }));
-        })
-        .catch((err) => {
-          // Rollback optimistic update on failure
-          setDb(previousSnapshot);
-          dbRef.current = previousSnapshot;
-          setSyncStatus('error');
-          if (!silent) {
-            pushToast(
-              'error',
-              err instanceof Error
-                ? `فشل الحفظ في السحابة وتم التراجع: ${err.message}`
-                : 'فشل الحفظ في Google Sheets وتم التراجع عن التعديل.'
-            );
-          }
-        });
+      if (pushDebounceRef.current !== null) {
+        window.clearTimeout(pushDebounceRef.current);
+      }
+      pushDebounceRef.current = window.setTimeout(() => {
+        pushDebounceRef.current = null;
+        void flushPendingCloudSync(silent);
+      }, 200);
     },
-    [pushToast]
+    [broadcastDbSnapshot, flushPendingCloudSync, persistDbLocally]
   );
 
   /**
    * Pulls remote database from Google Sheets and merges cleanly using tombstones.
+   * If any local changes are pending push, performs Pull-Merge-Push instead so zero edits are lost.
    */
   const syncFromCloud = useCallback(
     async (manual = false) => {
@@ -330,67 +544,49 @@ export default function App() {
         if (manual) pushToast('info', 'التطبيق يعمل حالياً في الوضع المحلي. اربط Google Sheets من الإعدادات للمزامنة.');
         return;
       }
-      if (familyWriteQueue.hasPendingWrites()) {
-        // Safely defer sync while local writes are in flight
+
+      if (pendingPushRef.current || dirtyFamilyIdsRef.current.size > 0) {
+        await flushPendingCloudSync(!manual);
+        if (manual && !pendingPushRef.current) {
+          pushToast('success', 'تمت مزامنة التعديلات وتحديث البيانات من Google Sheets بنجاح.');
+        }
         return;
       }
+
       setSyncStatus('syncing');
       try {
-        const remote = await pullCloudDatabase(url);
-        const local = dbRef.current;
+        await familyWriteQueue.enqueue('cloud_sync', async () => {
+          const activeUrl = syncUrlRef.current;
+          if (!activeUrl) return;
 
-        const isRemoteEmpty =
-          remote.families.length === 0 &&
-          remote.members.length === 0 &&
-          remote.logs.length === 0 &&
-          remote.tombstones.length === 0;
+          const remote = await pullCloudDatabase(activeUrl);
+          const local = dbRef.current;
 
-        if (isRemoteEmpty && (local.families.length > 0 || local.members.length > 0)) {
-          await pushCloudDatabase(url, 'initial_seed', local);
-          setSyncStatus('saved');
-          setSyncConfig((c) => ({ ...c, lastSyncedAt: new Date().toISOString() }));
-          if (manual) pushToast('success', 'تم رفع البيانات الأولية إلى Google Sheets بنجاح.');
-          return;
-        }
+          const isRemoteEmpty =
+            remote.families.length === 0 &&
+            remote.members.length === 0 &&
+            remote.logs.length === 0 &&
+            remote.tombstones.length === 0;
 
-        // Merge tombstones permanently
-        const tombMap = new Map<string, ChurchDatabase['tombstones'][number]>();
-        for (const t of [...local.tombstones, ...remote.tombstones]) {
-          tombMap.set(`${t.kind}:${t.id}`, t);
-        }
-        const mergedTombstones = Array.from(tombMap.values());
+          if (isRemoteEmpty && (local.families.length > 0 || local.members.length > 0)) {
+            await pushCloudDatabase(activeUrl, 'initial_seed', local);
+            return;
+          }
 
-        const mergedMembers = mergeWithTombstones(local.members, remote.members, mergedTombstones, 'member');
-        const mergedLogs = mergeWithTombstones(local.logs, remote.logs, mergedTombstones, 'log');
-        const localFamilyById = new Map(local.families.map((f) => [f.id, f]));
-        const rawMergedFamilies =
-          remote.families.length > 0
-            ? remote.families.map((rf) => {
-                const lf = localFamilyById.get(rf.id);
-                if (!rf.patronImage && lf?.patronImage) {
-                  return { ...rf, patronImage: lf.patronImage };
-                }
-                return rf;
-              })
-            : local.families;
-        const { families: mergedFamilies, upgraded: upgradedRemoteImages } =
-          upgradeLegacyFamilyImages(rawMergedFamilies);
+          const { mergedDb, upgradedRemoteImages } = mergeDatabases(local, remote, {
+            dirtyFamilyIds: dirtyFamilyIdsRef.current,
+          });
 
-        const mergedDb: ChurchDatabase = {
-          version: 1,
-          families: mergedFamilies,
-          members: mergedMembers,
-          logs: mergedLogs,
-          tombstones: mergedTombstones,
-          updatedAt: new Date().toISOString(),
-        };
+          dbRef.current = mergedDb;
+          setDb(mergedDb);
+          persistDbLocally(mergedDb);
+          broadcastDbSnapshot(mergedDb);
 
-        setDb(mergedDb);
-        dbRef.current = mergedDb;
-        if (upgradedRemoteImages) {
-          // Persist upgraded patron image paths back to Google Sheets once
-          await pushCloudDatabase(url, 'upgrade_patron_images', mergedDb);
-        }
+          if (upgradedRemoteImages) {
+            await pushCloudDatabase(activeUrl, 'upgrade_patron_images', mergedDb);
+          }
+        });
+
         setSyncStatus('saved');
         setSyncConfig((c) => ({ ...c, lastSyncedAt: new Date().toISOString() }));
         if (manual) pushToast('success', 'تم تحديث البيانات من Google Sheets بنجاح.');
@@ -401,29 +597,33 @@ export default function App() {
         }
       }
     },
-    [pushToast]
+    [broadcastDbSnapshot, flushPendingCloudSync, persistDbLocally, pushToast]
   );
 
-  // Live bidirectional sync: on mount, on focus/visibilitychange, and every 20 seconds
+  // Live bidirectional sync: on mount, on focus/visibilitychange, online reconnect, and every 8 seconds
   useEffect(() => {
     if (!syncConfig.scriptUrl) return;
-    syncFromCloud(false);
+    void syncFromCloud(false);
 
-    const onFocus = () => syncFromCloud(false);
+    const onFocus = () => void syncFromCloud(false);
     const onVisibility = () => {
-      if (document.visibilityState === 'visible') syncFromCloud(false);
+      if (document.visibilityState === 'visible') void syncFromCloud(false);
     };
+    const onOnline = () => void syncFromCloud(false);
+
     const interval = window.setInterval(() => {
       if (document.visibilityState === 'visible') {
-        syncFromCloud(false);
+        void syncFromCloud(false);
       }
-    }, 20_000);
+    }, 8_000);
 
     window.addEventListener('focus', onFocus);
+    window.addEventListener('online', onOnline);
     document.addEventListener('visibilitychange', onVisibility);
     return () => {
       window.clearInterval(interval);
       window.removeEventListener('focus', onFocus);
+      window.removeEventListener('online', onOnline);
       document.removeEventListener('visibilitychange', onVisibility);
     };
   }, [syncConfig.scriptUrl, syncFromCloud]);
@@ -432,6 +632,33 @@ export default function App() {
     () => db.families.find((f) => f.id === selectedFamilyId) ?? null,
     [db.families, selectedFamilyId]
   );
+
+  // Keep page <title> & preview meta tags synchronized with active family / sub-link
+  useEffect(() => {
+    if (selectedFamily) {
+      const meta = buildFamilyPreviewMetadata(selectedFamily);
+      document.title = meta.title;
+      setMetaTagContent('meta[name="description"]', meta.description);
+      setMetaTagContent('meta[property="og:title"]', meta.ogTitle);
+      setMetaTagContent('meta[property="og:description"]', meta.description);
+      setMetaTagContent('meta[name="twitter:title"]', meta.ogTitle);
+      setMetaTagContent('meta[name="twitter:description"]', meta.description);
+      setMetaTagContent('meta[itemprop="name"]', meta.ogTitle);
+      setMetaTagContent('meta[itemprop="description"]', meta.description);
+      return;
+    }
+
+    if (!isSubLinkMode) {
+      document.title = CHURCH_FULL_NAME;
+      setMetaTagContent('meta[name="description"]', DEFAULT_DESCRIPTION);
+      setMetaTagContent('meta[property="og:title"]', CHURCH_FULL_NAME);
+      setMetaTagContent('meta[property="og:description"]', DEFAULT_DESCRIPTION);
+      setMetaTagContent('meta[name="twitter:title"]', CHURCH_FULL_NAME);
+      setMetaTagContent('meta[name="twitter:description"]', DEFAULT_DESCRIPTION);
+      setMetaTagContent('meta[itemprop="name"]', CHURCH_FULL_NAME);
+      setMetaTagContent('meta[itemprop="description"]', DEFAULT_DESCRIPTION);
+    }
+  }, [selectedFamily, isSubLinkMode]);
 
   const selectedFamilyMembers = useMemo(
     () => db.members.filter((m) => m.familyId === selectedFamilyId),
@@ -570,7 +797,7 @@ export default function App() {
       }
 
       const created: AttendanceLog = {
-        id: `log_${memberId}_${type}_${dateIso}_${Date.now().toString(36)}`,
+        id: `log_${memberId}_${type}_${dateIso}_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
         familyId: selectedFamily.id,
         memberId,
         date: dateIso,
@@ -607,7 +834,7 @@ export default function App() {
         ? [
             ...prev.logs,
             {
-              id: `vis_${member.id}_${activeDate}_${Date.now().toString(36)}`,
+              id: `vis_${member.id}_${activeDate}_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
               familyId: member.familyId,
               memberId: member.id,
               date: activeDate,
@@ -752,6 +979,7 @@ export default function App() {
   };
 
   const handleDeleteFamily = (family: FamilyConfig) => {
+    if (isSubLinkMode) return;
     setCustomizeModal({ open: false, family: null });
     setConfirmState({
       open: true,
@@ -770,6 +998,7 @@ export default function App() {
             logs: prev.logs.filter((l) => l.familyId !== family.id),
             tombstones: [
               ...prev.tombstones,
+              { id: family.id, kind: 'family' as const, familyId: family.id, deletedAt: nowIso },
               ...famMembers.map((m) => ({
                 id: m.id,
                 kind: 'member' as const,
@@ -793,8 +1022,29 @@ export default function App() {
   };
 
   const handleConnectSheets = async (url: string) => {
-    // Push current database or pull and merge
-    await pushCloudDatabase(url, 'connect', dbRef.current);
+    try {
+      const remote = await pullCloudDatabase(url);
+      const isRemoteEmpty =
+        remote.families.length === 0 &&
+        remote.members.length === 0 &&
+        remote.logs.length === 0 &&
+        remote.tombstones.length === 0;
+      const targetDb = isRemoteEmpty
+        ? dbRef.current
+        : mergeDatabases(dbRef.current, remote, {
+            dirtyFamilyIds: dirtyFamilyIdsRef.current,
+          }).mergedDb;
+      dbRef.current = targetDb;
+      setDb(targetDb);
+      persistDbLocally(targetDb);
+      await pushCloudDatabase(url, 'connect', targetDb);
+    } catch {
+      await pushCloudDatabase(url, 'connect', dbRef.current);
+    }
+
+    pendingPushRef.current = false;
+    dirtyFamilyIdsRef.current.clear();
+    savePendingDirtyState(dirtyFamilyIdsRef.current, false);
     try {
       localStorage.removeItem(SYNC_DISCONNECTED_KEY);
     } catch {
@@ -1030,6 +1280,16 @@ export default function App() {
     });
   }, []);
 
+  const shareLinkUrl = useMemo(() => {
+    if (!shareLinkFamily) return '';
+    return buildFamilySubLink(
+      shareLinkFamily.id,
+      window.location.href,
+      syncConfig.scriptUrl,
+      DEFAULT_GOOGLE_SCRIPT_URL
+    );
+  }, [shareLinkFamily, syncConfig.scriptUrl]);
+
   return (
     <>
       {selectedFamily ? (
@@ -1044,7 +1304,9 @@ export default function App() {
           fontSize={fontSize}
           onFontSizeChange={setFontSize}
           syncStatus={syncStatus}
-          onBackHome={() => setSelectedFamilyId(null)}
+          onBackHome={() => {
+            if (!isSubLinkMode) setSelectedFamilyId(null);
+          }}
           onRefresh={() => syncFromCloud(true)}
           onCustomizeFamily={(fam) => setCustomizeModal({ open: true, family: fam })}
           onOpenAddMember={() => setAddMemberOpen(true)}
@@ -1081,7 +1343,34 @@ export default function App() {
           onNotifyError={(msg) => pushToast('error', msg)}
           churchTodayBirthdaysCount={todayChurchBirthdayAlerts.length}
           onOpenChurchBirthdays={() => setChurchBirthdaysOpen(true)}
+          isSubLinkMode={isSubLinkMode}
+          onOpenShareLink={() => setShareLinkFamily(selectedFamily)}
         />
+      ) : isSubLinkMode ? (
+        <div
+          dir="rtl"
+          className="min-h-screen bg-[#FDFBF7] flex items-center justify-center p-6 text-center"
+        >
+          <div className="max-w-md w-full rounded-3xl bg-white border border-stone-200 shadow-lg p-7 space-y-4">
+            <div className="text-lg font-extrabold text-stone-900">
+              {syncStatus === 'syncing'
+                ? 'جاري تحميل بيانات الأسرة من السحابة...'
+                : `تعذر العثور على الأسرة المطلوبة (${subLinkFamilyId || ''})`}
+            </div>
+            <p className="text-xs sm:text-sm text-stone-600 leading-relaxed">
+              {syncStatus === 'syncing'
+                ? 'يتم الآن جلب أحدث البيانات الخاصة بهذه الأسرة ومزامنتها تلقائياً.'
+                : 'تأكد من صحة الرابط أو اضغط تحديث لجلب أحدث الأسر المضافة من Google Sheets.'}
+            </p>
+            <button
+              type="button"
+              onClick={() => syncFromCloud(true)}
+              className="px-5 py-2.5 rounded-xl bg-stone-900 hover:bg-stone-800 text-white text-xs sm:text-sm font-bold transition-colors"
+            >
+              تحديث البيانات الآن
+            </button>
+          </div>
+        </div>
       ) : (
         <HomeDashboard
           families={db.families}
@@ -1099,6 +1388,7 @@ export default function App() {
             window.scrollTo({ top: 0, behavior: 'instant' });
           }}
           onCustomizeFamily={(fam) => setCustomizeModal({ open: true, family: fam })}
+          onShareFamilyLink={(fam) => setShareLinkFamily(fam)}
           onAddFamily={() => setCustomizeModal({ open: true, family: null })}
           notifPrefs={notifPrefs}
           unreadNotificationsCount={unreadNotificationsCount}
@@ -1115,8 +1405,10 @@ export default function App() {
         members={db.members}
         todayIso={todayIso}
         onOpenFamily={(id) => {
-          setSelectedFamilyId(id);
-          window.scrollTo({ top: 0, behavior: 'instant' });
+          if (!isSubLinkMode) {
+            setSelectedFamilyId(id);
+            window.scrollTo({ top: 0, behavior: 'instant' });
+          }
         }}
         onClose={() => setChurchBirthdaysOpen(false)}
       />
@@ -1137,8 +1429,10 @@ export default function App() {
         onMarkRead={handleMarkNotifRead}
         onMarkAllRead={handleMarkAllNotifRead}
         onOpenFamily={(id) => {
-          setSelectedFamilyId(id);
-          window.scrollTo({ top: 0, behavior: 'instant' });
+          if (!isSubLinkMode) {
+            setSelectedFamilyId(id);
+            window.scrollTo({ top: 0, behavior: 'instant' });
+          }
         }}
         onClose={() => setNotifCenterOpen(false)}
       />
@@ -1158,7 +1452,16 @@ export default function App() {
         family={customizeModal.family}
         onClose={() => setCustomizeModal({ open: false, family: null })}
         onSave={handleSaveFamilyCustomization}
-        onDeleteFamily={handleDeleteFamily}
+        onDeleteFamily={isSubLinkMode ? undefined : handleDeleteFamily}
+      />
+
+      <FamilyShareLinkModal
+        open={shareLinkFamily !== null}
+        family={shareLinkFamily}
+        subLinkUrl={shareLinkUrl}
+        isSubLinkMode={isSubLinkMode}
+        isCloudConnected={Boolean(syncConfig.scriptUrl)}
+        onClose={() => setShareLinkFamily(null)}
       />
 
       <GoogleSheetsModal

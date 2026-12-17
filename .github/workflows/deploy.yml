@@ -49,8 +49,22 @@ jobs:
           echo "url=${SITE_URL}/" >> "$GITHUB_OUTPUT"
           SITE_URL="$SITE_URL" node -e '
             const fs = require("fs");
+            const path = require("path");
             const siteUrl = process.env.SITE_URL;
-            for (const file of ["dist/index.html", "dist/404.html"]) {
+            const targets = [
+              { file: "dist/index.html", pageUrl: `${siteUrl}/` },
+              { file: "dist/404.html", pageUrl: `${siteUrl}/` },
+            ];
+            const famRoot = path.join("dist", "f");
+            if (fs.existsSync(famRoot)) {
+              for (const id of fs.readdirSync(famRoot)) {
+                const famHtml = path.join(famRoot, id, "index.html");
+                if (fs.existsSync(famHtml)) {
+                  targets.push({ file: famHtml, pageUrl: `${siteUrl}/f/${id}/` });
+                }
+              }
+            }
+            for (const { file, pageUrl } of targets) {
               if (!fs.existsSync(file)) continue;
               let html = fs.readFileSync(file, "utf8");
               html = html.replace(/\.\/og-preview\.jpg/g, `${siteUrl}/og-preview.jpg`);
@@ -58,7 +72,7 @@ jobs:
               if (!html.includes("property=\"og:url\"")) {
                 html = html.replace(
                   "<meta property=\"og:type\" content=\"website\" />",
-                  `<meta property="og:type" content="website" />\n    <meta property="og:url" content="${siteUrl}/" />`
+                  `<meta property="og:type" content="website" />\n    <meta property="og:url" content="${pageUrl}" />\n    <link rel="canonical" href="${pageUrl}" />`
                 );
               }
               fs.writeFileSync(file, html);

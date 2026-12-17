@@ -71,8 +71,8 @@ export interface AttendanceLog {
 }
 
 export interface Tombstone {
-  id: string; // memberId or logId
-  kind: 'member' | 'log';
+  id: string; // memberId, logId, or familyId
+  kind: 'member' | 'log' | 'family';
   familyId: string;
   deletedAt: string; // ISO timestamp
 }

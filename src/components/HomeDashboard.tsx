@@ -6,6 +6,7 @@ import {
   Cake,
   Cloud,
   CloudOff,
+  Link2,
   Plus,
   RefreshCw,
   Settings,
@@ -41,6 +42,7 @@ interface Props {
   onOpenSettings: () => void;
   onSelectFamily: (familyId: string) => void;
   onCustomizeFamily: (family: FamilyConfig) => void;
+  onShareFamilyLink: (family: FamilyConfig) => void;
   onAddFamily: () => void;
   notifPrefs: NotificationPreferencesMap;
   unreadNotificationsCount: number;
@@ -62,6 +64,7 @@ export const HomeDashboard: React.FC<Props> = ({
   onOpenSettings,
   onSelectFamily,
   onCustomizeFamily,
+  onShareFamilyLink,
   onAddFamily,
   notifPrefs,
   unreadNotificationsCount,
@@ -413,15 +416,27 @@ export const HomeDashboard: React.FC<Props> = ({
                       </div>
                     </div>
 
-                    <button
-                      type="button"
-                      onClick={() => onCustomizeFamily(family)}
-                      aria-label={`تخصيص ${family.name}`}
-                      title="تعديل الاسم والشفيع والصورة"
-                      className="p-2 rounded-xl border border-stone-200 text-stone-500 hover:text-stone-900 hover:bg-stone-50 transition-colors shrink-0"
-                    >
-                      <SlidersHorizontal className="w-4 h-4" />
-                    </button>
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() => onShareFamilyLink(family)}
+                        aria-label={`الرابط الخاص لـ ${family.name}`}
+                        title="نسخ ومشاركة الرابط الخاص للأسرة"
+                        className="p-2 rounded-xl border border-stone-200 text-stone-500 hover:text-amber-800 hover:bg-amber-50 hover:border-amber-200 transition-colors shrink-0"
+                      >
+                        <Link2 className="w-4 h-4" />
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => onCustomizeFamily(family)}
+                        aria-label={`تخصيص ${family.name}`}
+                        title="تعديل الاسم والشفيع والصورة"
+                        className="p-2 rounded-xl border border-stone-200 text-stone-500 hover:text-stone-900 hover:bg-stone-50 transition-colors shrink-0"
+                      >
+                        <SlidersHorizontal className="w-4 h-4" />
+                      </button>
+                    </div>
                   </div>
 
                   {/* Visual Cutout + Live Stats */}

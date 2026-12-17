@@ -236,7 +236,14 @@ export function sanitizeTombstone(raw: unknown): Tombstone | null {
   const obj = raw as Record<string, unknown>;
   const id = safeString(obj.id, 100);
   const familyId = safeString(obj.familyId, 64);
-  const kind = obj.kind === 'log' ? 'log' : obj.kind === 'member' ? 'member' : null;
+  const kind =
+    obj.kind === 'log'
+      ? 'log'
+      : obj.kind === 'member'
+        ? 'member'
+        : obj.kind === 'family'
+          ? 'family'
+          : null;
   if (!id || !familyId || !kind) return null;
   return {
     id,

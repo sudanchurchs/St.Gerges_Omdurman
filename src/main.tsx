@@ -7,7 +7,7 @@ function syncSocialMetadata() {
   if (typeof window === 'undefined' || !window.location?.origin) return;
   try {
     const canonicalUrl = `${window.location.origin}${window.location.pathname}`;
-    const previewImageUrl = new URL('./og-preview.jpg', window.location.href).href;
+    const previewImageUrl = new URL('./og-preview.jpg', document.baseURI || window.location.href).href;
 
     let canonical = document.querySelector<HTMLLinkElement>('link[rel="canonical"]');
     if (!canonical) {

@@ -456,33 +456,39 @@ function doPost(e) {
     const mergedTombstones = Object.keys(tombMap).map(function (k) { return tombMap[k]; });
     const deletedMemberIds = {};
     const deletedLogIds = {};
+    const deletedFamilyIds = {};
     mergedTombstones.forEach(function (t) {
       if (t.kind === 'member') deletedMemberIds[t.id] = true;
       if (t.kind === 'log') deletedLogIds[t.id] = true;
+      if (t.kind === 'family') deletedFamilyIds[t.id] = true;
     });
 
     // 1. حفظ الأسر (مع تفعيل عمود أعياد الميلاد لجميع الأسر)
-    const familyRows = (incoming.families || []).map(function (f, idx) {
-      return {
-        id: f.id,
-        name: f.name,
-        stageLabel: f.stageLabel || f.name,
-        stageGroup: f.stageGroup || 'elementary',
-        patronName: f.patronName || '',
-        patronImage: (f.patronImage && String(f.patronImage).length < 48000) ? f.patronImage : '',
-        patronTransformJson: JSON.stringify(f.patronTransform || {}),
-        theme: f.theme || 'indigo',
-        hasSpiritualMeans: Boolean(f.hasSpiritualMeans),
-        hasAddress: f.hasAddress !== false,
-        hasBirthday: true,
-        order: typeof f.order === 'number' ? f.order : idx,
-      };
-    });
+    const familyRows = (incoming.families || [])
+      .filter(function (f) { return f && f.id && !deletedFamilyIds[f.id]; })
+      .map(function (f, idx) {
+        return {
+          id: f.id,
+          name: f.name,
+          stageLabel: f.stageLabel || f.name,
+          stageGroup: f.stageGroup || 'elementary',
+          patronName: f.patronName || '',
+          patronImage: (f.patronImage && String(f.patronImage).length < 48000) ? f.patronImage : '',
+          patronTransformJson: JSON.stringify(f.patronTransform || {}),
+          theme: f.theme || 'indigo',
+          hasSpiritualMeans: Boolean(f.hasSpiritualMeans),
+          hasAddress: f.hasAddress !== false,
+          hasBirthday: true,
+          order: typeof f.order === 'number' ? f.order : idx,
+        };
+      });
     writeSheetRows(s.families, FAMILY_HEADERS, familyRows, ['id']);
 
     // 2. حفظ المخدومين (مع حماية النص الصريح لأرقام التليفون وتواريخ الميلاد الاختيارية)
     const cleanMembers = incoming.members
-      .filter(function (m) { return m && m.id && !deletedMemberIds[m.id]; })
+      .filter(function (m) {
+        return m && m.id && !deletedMemberIds[m.id] && !deletedFamilyIds[m.familyId];
+      })
       .map(function (m) {
         return {
           id: m.id,
